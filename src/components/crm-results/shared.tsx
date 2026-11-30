@@ -2,7 +2,7 @@ import { Info } from "lucide-react";
 
 import { MIN_CONVERSIONS } from "@/lib/crm-results";
 import { cn } from "@/lib/utils";
-import { crossCurrencyNote, deltaView, isCrossCurrency, perReal } from "./format";
+import { crossCurrencyNote, deltaView, isCrossCurrency, perReal, roiPct } from "./format";
 import { PERIODS, type PeriodKey } from "./search";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -132,6 +132,24 @@ export function RoiValue({
       {perReal(roi)}
     </span>
   );
+}
+
+/**
+ * ROI do SMS em % ao lado do retorno por real. Mesmas regras do RoiValue:
+ * some fora de BRL ou sem retorno, e fica cinza com amostra pequena.
+ */
+export function RoiPercent({
+  roi,
+  smallSample,
+  currency,
+}: {
+  roi: number | null;
+  smallSample?: boolean;
+  currency: string;
+}) {
+  if (isCrossCurrency(currency) || roi == null || roi === 0) return null;
+  const tone = smallSample ? "text-muted-foreground" : roi >= 1 ? "text-success" : "text-danger";
+  return <span className={`font-medium tabular-nums ${tone}`}>{roiPct(roi)}</span>;
 }
 
 export function EmptyCard({ children }: { children: React.ReactNode }) {

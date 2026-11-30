@@ -55,6 +55,12 @@ export const GLOSSARY: GlossaryTerm[] = [
       "Recuperado pelo CRM ÷ custo em SMS, em reais (ex.: R$ 7,90 para cada R$ 1). Verde quando paga o envio (R$ 1 ou mais), vermelho quando não paga. Com menos de 5 jogadores que voltaram pelo link aparece como “amostra pequena” e não entra em comparações.",
   },
   {
+    id: "roi-do-sms",
+    term: "ROI do SMS",
+    short:
+      "Lucro do SMS ÷ custo em SMS, em %: (Recuperado pelo CRM − custo em SMS) ÷ custo em SMS. Ex.: R$ 7,90 para cada R$ 1 é ROI de 690%. Positivo (verde) quando o envio se pagou; negativo (vermelho) quando trouxe menos do que custou.",
+  },
+  {
     id: "recuperados-visao-ampla",
     term: "Reativações após SMS",
     short:

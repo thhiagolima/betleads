@@ -145,6 +145,7 @@ describe("CrmCard", () => {
     expect(html).toContain("1 jogador recuperado");
     expect(html).toContain("1.234 · 56 cliques (4,5%)");
     expect(html).not.toContain("Cada R$ 1 em SMS trouxe");
+    expect(html).not.toContain("ROI do SMS");
     expect(html).toContain("Saldo");
   });
 
@@ -155,6 +156,8 @@ describe("CrmCard", () => {
     expect(html).not.toContain("Saldo");
     expect(html).not.toContain("Isenta");
     expect(html).toContain("Cada R$ 1 em SMS trouxe");
+    expect(html).toContain("ROI do SMS");
+    expect(html).toContain("690%");
   });
 
   it("renders only the lead rows for the expert (no house)", () => {

@@ -29,6 +29,7 @@ import { HomeCard, KpiCard, MetricRow, TrendText } from "@/components/home/home-
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Term } from "@/components/help/term";
+import { roiPct } from "@/components/crm-results/format";
 import { tourAnchor } from "@/help/anchor";
 import { useMoney } from "@/hooks/use-tenant-currency";
 import { useEnabledChannels } from "@/hooks/use-enabled-channels";
@@ -322,6 +323,13 @@ function HouseCrmDetails({ data, house }: { data: HomeDashboardData; house: Hous
             valueClassName="text-success"
           />
         )}
+        {roi > 0 && (
+          <MetricRow
+            label="ROI do SMS"
+            value={roiPct(roi)}
+            valueClassName={roi >= 1 ? "text-success" : "text-danger"}
+          />
+        )}
         <MetricRow
           label="Em jornada agora"
           value={`${num(data.reactivationQueue)} · ${num(house.activeFlows)}/${num(house.totalFlows)} ativas`}
@@ -348,7 +356,7 @@ function HouseCrmDetails({ data, house }: { data: HomeDashboardData; house: Hous
 /**
  * "Recuperado pelo CRM". Com `house`, mostra também o que é só da casa:
  * custo e envios/cliques de SMS (canal liberado), quanto cada R$ 1 em SMS
- * trouxe (só quando há retorno), jornadas ativas/total, saldo (não isenta) e o
+ * trouxe e o ROI do SMS em % (só quando há retorno), jornadas ativas/total, saldo (não isenta) e o
  * botão para a Central de Resultados. Sem `house` (expert), fica só o
  * recuperado e "Em jornada agora" dos leads.
  */

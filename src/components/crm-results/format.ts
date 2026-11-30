@@ -14,6 +14,12 @@ export const pct = (value: number | null) =>
 export const ratio = (value: number | null) => (value == null ? "—" : `${decimal(value, 1)}x`);
 /** Return as "R$ 7,90" (deposits brought by each R$ 1 of SMS), easier to read than "7,9x". */
 export const perReal = (value: number | null) => (value == null ? "—" : brl(value));
+/**
+ * ROI do SMS em % a partir do retorno por real: (recuperado − custo) ÷ custo,
+ * a mesma conta do ROI do Financeiro ("R$ 7,90" por R$ 1 → "690%").
+ */
+export const roiPct = (perRealValue: number | null) =>
+  perRealValue == null ? "—" : `${decimal((perRealValue - 1) * 100, 0)}%`;
 /** Custo da plataforma (SMS), sempre em BRL. */
 export const cost = (value: number | null) => (value == null ? "—" : brl(value));
 /** Valor da casa (depósitos, receita recuperada) na moeda dela. */

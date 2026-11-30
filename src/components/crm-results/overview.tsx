@@ -45,7 +45,7 @@ import {
   periodLabel,
   proofSeal,
 } from "./format";
-import { Delta, EmptyCard, InfoTip, RoiValue } from "./shared";
+import { Delta, EmptyCard, InfoTip, RoiPercent, RoiValue } from "./shared";
 
 const TITLE_INFO =
   "Conta quem estava há 2 dias ou mais sem depositar (ou nunca depositou), clicou no link do SMS e depositou em até 7 dias depois do clique. Soma todos os depósitos desses 7 dias. Cada jogador conta uma vez, no dia do primeiro depósito. Quem já estava jogando não entra. O custo considera só SMS.";
@@ -166,6 +166,16 @@ export function Overview({
                     currency={currency}
                   />
                 </p>
+                {!crossCurrency && efficiency.clickRoi != null && efficiency.clickRoi !== 0 && (
+                  <p className="text-sm">
+                    <Term id="roi-do-sms">ROI</Term>{" "}
+                    <RoiPercent
+                      roi={efficiency.clickRoi}
+                      smallSample={efficiency.smallSample}
+                      currency={currency}
+                    />
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   {brl(efficiency.cost)} em SMS · {cost(efficiency.costPerConversion)} por jogador
                   recuperado
