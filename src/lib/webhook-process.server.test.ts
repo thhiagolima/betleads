@@ -351,3 +351,65 @@ describe("financial amount parsing (SA-03)", () => {
     expect(logUpdates(ops).at(-1)?.payload?.status).toBe("processado");
   });
 });
+
+describe("recadastro após troca de plataforma", () => {
+  const deposit = {
+    eventId: "evt-dep-9",
+    data: { userId: "23461", transactionId: "tx-9", amount: 50, phone: "11999990001" },
+  };
+  function setup(opts: { exists?: boolean; merge?: Result }) {
+    return fakeSupabase(
+      (op) => {
+        if (op.table === "webhook_logs" && op.op === "insert") return { data: { id: "log-1" } };
+        if (op.table === "players" && op.op === "select") {
+          if (filterValue(op, "player_external_id"))
+            return opts.exists
+              ? { data: { id: "player-new", telefone: "5511999990001", cpf: null } }
+              : { data: null };
+          if (filterValue(op, "id") === "player-old")
+            return { data: { id: "player-old", telefone: "5511999990001", cpf: "12345678901" } };
+        }
+        if (op.table === "players" && op.op === "insert") return { data: { id: "player-new" } };
+        if (op.table === "financial_webhook_attempts" && op.op === "insert")
+          return { data: { id: "attempt-1" } };
+        return undefined;
+      },
+      (name) => {
+        if (name === "claim_webhook_event") return { data: true };
+        if (name === "merge_recadastro") return opts.merge ?? { data: null };
+        return {};
+      },
+    );
+  }
+  const rpcCall = (sb: SupabaseClient, name: string) =>
+    (sb.rpc as unknown as ReturnType<typeof vi.fn>).mock.calls.find((c) => c[0] === name);
+
+  it("conta nova unida à antiga: o depósito entra na conta antiga", async () => {
+    const { sb } = setup({ merge: { data: "player-old" } });
+    const res = await processWebhookEvent(sb, TENANT, "deposito-aprovado", deposit);
+    expect(res.status).toBe(200);
+    expect(rpcCall(sb, "merge_recadastro")?.[1]).toMatchObject({
+      _tenant: TENANT,
+      _player: "player-new",
+    });
+    expect(rpcCall(sb, "record_financial_webhook_event")?.[1]).toMatchObject({
+      p_player_id: "player-old",
+    });
+  });
+
+  it("falha na unificação não derruba o evento", async () => {
+    const { sb, ops } = setup({ merge: { error: { message: "function does not exist" } } });
+    const res = await processWebhookEvent(sb, TENANT, "deposito-aprovado", deposit);
+    expect(res.status).toBe(200);
+    expect(rpcCall(sb, "record_financial_webhook_event")?.[1]).toMatchObject({
+      p_player_id: "player-new",
+    });
+    expect(logUpdates(ops).at(-1)?.payload?.status).toBe("processado");
+  });
+
+  it("jogador já existente sem contato novo nem chama a unificação", async () => {
+    const { sb } = setup({ exists: true });
+    await processWebhookEvent(sb, TENANT, "deposito-aprovado", deposit);
+    expect(rpcCall(sb, "merge_recadastro")).toBeUndefined();
+  });
+});

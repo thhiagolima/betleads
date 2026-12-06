@@ -327,6 +327,7 @@ export async function processWebhookEvent(
     // Current values the "keep first touch" / "fill only if empty" rules read,
     // fetched with the lookup instead of one query per rule.
     let current: PlayerCurrent | null = null;
+    let createdNow = false;
 
     if (externalId) {
       const { data: existing, error: existingError } = await sb
@@ -364,6 +365,7 @@ export async function processWebhookEvent(
           .select("id")
           .single();
         playerId = created?.id ?? null;
+        createdNow = !!playerId;
         if (playerId) {
           current = {
             id: playerId,
@@ -401,6 +403,45 @@ export async function processWebhookEvent(
               { ok: false, evento, error: createError.message },
               { status: 200 },
             );
+          }
+        }
+      }
+    }
+
+    // Recadastro após troca de plataforma (tenants.recadastro_legacy_id_pattern):
+    // a conta nova com o mesmo CPF/telefone de uma conta antiga é unida a ela,
+    // e o evento segue na conta antiga, que tem o histórico e os SMS. Só roda
+    // quando a conta nasce ou ganha CPF/telefone; casas sem o padrão saem na
+    // primeira linha da função.
+    if (playerId) {
+      const cpfNow = extractCpf(data);
+      const gainedContact =
+        (cpfNow && !current?.cpf) || (telefone && !current?.telefone);
+      if (createdNow || gainedContact) {
+        const { data: keptId, error: mergeError } = await (sb as any).rpc("merge_recadastro", {
+          _tenant: tenantId,
+          _player: playerId,
+          _cpf: cpfNow,
+          _telefone: telefone,
+          _nome: receivedName,
+        });
+        if (mergeError) {
+          // Falha aqui não pode derrubar o evento: segue na conta como está.
+          console.warn("[recadastro] merge skipped", {
+            tenantId,
+            playerId,
+            error: mergeError.message,
+          });
+        } else if (keptId && keptId !== playerId) {
+          const { data: kept } = await sb
+            .from("players")
+            .select(PLAYER_CURRENT_COLUMNS)
+            .eq("id", keptId)
+            .eq("tenant_id", tenantId)
+            .maybeSingle();
+          if (kept) {
+            playerId = (kept as PlayerCurrent).id;
+            current = kept as PlayerCurrent;
           }
         }
       }
