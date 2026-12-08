@@ -31,7 +31,7 @@ import { SMS_CAMPAIGN_RUN_BUDGET_MS, SMS_CAMPAIGN_TICK_SECONDS } from "./campaig
 import { resolveAudienceTargetsForTenant, type SelectionDb } from "./sms-audience-selection.server";
 import {
   findAcceptedDeliveryKeys,
-  findRegisteredPhones,
+  findRegisteredPlayers,
   persistCampaignUnresolved,
   resolveCampaignRecipients,
   type CampaignDb,
@@ -991,7 +991,7 @@ function campaignDeps(bulk: CampaignBulkTransport): CampaignDispatchDeps {
       );
     },
     findAcceptedDeliveryKeys: (keys) => findAcceptedDeliveryKeys(campaignDb, keys),
-    findRegisteredPhones: (tenantId, phones) => findRegisteredPhones(campaignDb, tenantId, phones),
+    findRegisteredPlayers: (tenantId, phones) => findRegisteredPlayers(campaignDb, tenantId, phones),
     async loadPlayerVariables(playerIds, tenantId) {
       const house = await loadHouseLinks(tenantId);
       const vars = new Map<string, Record<string, string>>();

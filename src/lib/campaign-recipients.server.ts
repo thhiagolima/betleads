@@ -102,31 +102,7 @@ export async function resolveCampaignRecipients(
         .map((r) => r.normalized as string),
     ),
   );
-  const byPhone = new Map<string, { id: string; updatedAt: string }>();
-  await forEachChunk(phones, chunkSize, async (part) => {
-    const { data, error } = await db
-      .from("players")
-      .select("id,telefone,updated_at")
-      .eq("tenant_id", tenantId)
-      .in("telefone", part);
-    if (error) throw new Error(`Falha ao resolver destinatários da campanha: ${error.message}`);
-    for (const p of (data ?? []) as Array<{
-      id: string;
-      telefone: string | null;
-      updated_at: string | null;
-    }>) {
-      if (!p.telefone) continue;
-      const candidate = { id: p.id, updatedAt: p.updated_at ?? "" };
-      const current = byPhone.get(p.telefone);
-      if (
-        !current ||
-        candidate.updatedAt > current.updatedAt ||
-        (candidate.updatedAt === current.updatedAt && candidate.id < current.id)
-      ) {
-        byPhone.set(p.telefone, candidate);
-      }
-    }
-  });
+  const byPhone = await findRegisteredPlayers(db, tenantId, phones, chunkSize);
 
   // 3. Classify in input order.
   type Classified =
@@ -145,7 +121,7 @@ export async function resolveCampaignRecipients(
       return { kind: "unresolved", phone: r.raw.slice(0, 40), reason: "telefone_invalido" };
     const hit = byPhone.get(r.normalized);
     return hit
-      ? { kind: "resolved", phone: r.normalized, playerId: hit.id }
+      ? { kind: "resolved", phone: r.normalized, playerId: hit }
       : { kind: "unresolved", phone: r.normalized, reason: "sem_cadastro" };
   });
 
@@ -188,20 +164,7 @@ export async function resolveCampaignRecipients(
           .map((c) => c.playerId),
       ),
     );
-    const holdout = new Set<string>();
-    await forEachChunk(playerIds, chunkSize, async (part) => {
-      const { data, error } = await db
-        .from("journey_enrollments")
-        .select("player_id")
-        .eq("tenant_id", tenantId)
-        .eq("is_holdout", true)
-        .in("status", ["active", "waiting", "paused_by_priority"])
-        .in("player_id", part);
-      // The column ships with a migration; until then nobody is excluded.
-      if (error && isMissingColumnError(error)) return;
-      if (error) throw new Error(`Falha ao validar grupo de controle: ${error.message}`);
-      for (const row of (data ?? []) as Array<{ player_id: string }>) holdout.add(row.player_id);
-    });
+    const holdout = await findHoldoutPlayers(db, tenantId, playerIds, chunkSize);
     if (holdout.size > 0) {
       for (let i = 0; i < classified.length; i++) {
         const c = classified[i];
@@ -244,40 +207,85 @@ export async function resolveCampaignRecipients(
   return { resolved, unresolved, duplicates, assignments };
 }
 
-/** Canonical phones (of `phones`) that already belong to a player of the tenant. */
-export async function findRegisteredPhones(
+/**
+ * Players of the tenant behind the given canonical phones (phone -> player id).
+ * When several players share a phone, the most recently updated wins
+ * (deterministic).
+ */
+export async function findRegisteredPlayers(
   db: CampaignDb,
   tenantId: string,
   phones: readonly string[],
   chunkSize = RESOLUTION_CHUNK_SIZE,
-): Promise<Set<string>> {
-  const registered = new Set<string>();
+): Promise<Map<string, string>> {
+  const byPhone = new Map<string, { id: string; updatedAt: string }>();
   await forEachChunk(Array.from(new Set(phones)), Math.max(1, chunkSize), async (part) => {
     const { data, error } = await db
       .from("players")
-      .select("telefone")
+      .select("id,telefone,updated_at")
       .eq("tenant_id", tenantId)
       .in("telefone", part);
-    if (error) throw new Error(`Falha ao verificar jogadores da lista: ${error.message}`);
-    for (const row of (data ?? []) as Array<{ telefone: string | null }>) {
-      if (row.telefone) registered.add(row.telefone);
+    if (error) throw new Error(`Falha ao resolver destinatários da campanha: ${error.message}`);
+    for (const p of (data ?? []) as Array<{
+      id: string;
+      telefone: string | null;
+      updated_at: string | null;
+    }>) {
+      if (!p.telefone) continue;
+      const candidate = { id: p.id, updatedAt: p.updated_at ?? "" };
+      const current = byPhone.get(p.telefone);
+      if (
+        !current ||
+        candidate.updatedAt > current.updatedAt ||
+        (candidate.updatedAt === current.updatedAt && candidate.id < current.id)
+      ) {
+        byPhone.set(p.telefone, candidate);
+      }
     }
   });
-  return registered;
+  return new Map(Array.from(byPhone, ([phone, hit]) => [phone, hit.id]));
+}
+
+/** Players (of `playerIds`) in an open journey control group (F3). */
+async function findHoldoutPlayers(
+  db: CampaignDb,
+  tenantId: string,
+  playerIds: readonly string[],
+  chunkSize: number,
+): Promise<Set<string>> {
+  const holdout = new Set<string>();
+  await forEachChunk(playerIds, chunkSize, async (part) => {
+    const { data, error } = await db
+      .from("journey_enrollments")
+      .select("player_id")
+      .eq("tenant_id", tenantId)
+      .eq("is_holdout", true)
+      .in("status", ["active", "waiting", "paused_by_priority"])
+      .in("player_id", part);
+    // The column ships with a migration; until then nobody is excluded.
+    if (error && isMissingColumnError(error)) return;
+    if (error) throw new Error(`Falha ao validar grupo de controle: ${error.message}`);
+    for (const row of (data ?? []) as Array<{ player_id: string }>) holdout.add(row.player_id);
+  });
+  return holdout;
 }
 
 export type ExternalListResolution = {
   /** Sendable numbers (canonical `+55…`), input order, no duplicates. */
   phones: string[];
+  /** Sendable numbers that belong to a player of the house -> that player's id. */
+  players: Map<string, string>;
   unresolved: UnresolvedRecipient[];
   duplicates: number;
 };
 
 /**
- * Recipients of an SMS campaign to an external phone list. Nothing is written:
- * a number that already belongs to a player is left out (`ja_jogador`, the list
- * is for people who have not registered), an invalid one is reported, and an
- * explicitly revoked SMS consent is honored like in player campaigns.
+ * Recipients of an SMS campaign to an external phone list. Nothing is written.
+ * A number that already belongs to a player of the house is sent too, tied to
+ * that player (`players`: clicks and conversions are attributed to the
+ * player), unless the player is in a journey control group (`grupo_controle`).
+ * An invalid number is reported, and an explicitly revoked SMS consent is
+ * honored like in player campaigns.
  */
 export async function resolveExternalListRecipients(
   db: CampaignDb,
@@ -309,10 +317,15 @@ export async function resolveExternalListRecipients(
     valid.push(phone);
   }
 
-  const registered = await findRegisteredPhones(db, tenantId, valid, chunkSize);
+  const registered = await findRegisteredPlayers(db, tenantId, valid, chunkSize);
+  const holdout = await findHoldoutPlayers(
+    db,
+    tenantId,
+    Array.from(new Set(registered.values())),
+    chunkSize,
+  );
   const revoked = new Set<string>();
-  const subjects = valid.filter((p) => !registered.has(p)).map(smsConsentSubject);
-  await forEachChunk(subjects, chunkSize, async (part) => {
+  await forEachChunk(valid.map(smsConsentSubject), chunkSize, async (part) => {
     const { data, error } = await db
       .from("channel_consents")
       .select("subject")
@@ -325,13 +338,19 @@ export async function resolveExternalListRecipients(
   });
 
   const phones: string[] = [];
+  const players = new Map<string, string>();
   for (const phone of valid) {
-    if (registered.has(phone)) unresolved.push({ phone, reason: "ja_jogador" });
-    else if (revoked.has(smsConsentSubject(phone)))
+    const playerId = registered.get(phone);
+    if (revoked.has(smsConsentSubject(phone)))
       unresolved.push({ phone, reason: "sem_consentimento" });
-    else phones.push(phone);
+    else if (playerId && holdout.has(playerId))
+      unresolved.push({ phone, reason: "grupo_controle" });
+    else {
+      phones.push(phone);
+      if (playerId) players.set(phone, playerId);
+    }
   }
-  return { phones, unresolved, duplicates };
+  return { phones, players, unresolved, duplicates };
 }
 
 /** Column/relation not deployed yet (code may ship before the migration). */

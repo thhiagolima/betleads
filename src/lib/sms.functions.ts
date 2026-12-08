@@ -166,7 +166,7 @@ async function resolveCampaignTargetsForSend(
 }
 
 /**
- * External phone list (numbers that are not players): validates the message
+ * External phone list (leads and players of the house): validates the message
  * and resolves the sendable numbers. Nothing is written to `players`.
  */
 async function resolveExternalListForSend(tenantId: string, phones: string[], content: string) {
@@ -181,7 +181,12 @@ async function resolveExternalListForSend(tenantId: string, phones: string[], co
   }
   return {
     resolution,
-    targets: resolution.phones.map((phone) => ({ phone, playerId: null, external: true })),
+    // A number of a registered player goes tied to that player (attribution).
+    targets: resolution.phones.map((phone) => ({
+      phone,
+      playerId: resolution.players.get(phone) ?? null,
+      external: true,
+    })),
     summary: {
       unresolvedCount: resolution.unresolved.length,
       unresolvedByReason: countUnresolvedByReason(resolution.unresolved),
@@ -1420,7 +1425,7 @@ export const sendBulkSms = createServerFn({ method: "POST" })
         enabledFunnelSteps: z.array(z.string().max(80)).max(10).optional(),
         /** tenant_domains shortener for this campaign's links. */
         shortDomainId: dbUuid().nullable().optional(),
-        /** 'external_list': `phones` are numbers that are not players (never saved as players). */
+        /** 'external_list': `phones` is a pasted list (never saved as players; players stay tied). */
         recipientSource: recipientSourceSchema,
         /** Conta escolhida (opção da casa); null/ausente = padrão da casa. */
         providerAccountId: dbUuid().nullable().optional(),
@@ -2426,7 +2431,7 @@ export const ScheduleBulkSchema = z.object({
   audienceCriteria: campaignAudienceCriteriaInput.optional(),
   /** tenant_domains shortener for this campaign's links. */
   shortDomainId: dbUuid().nullable().optional(),
-  /** 'external_list': `phones` are numbers that are not players (never saved as players). */
+  /** 'external_list': `phones` is a pasted list (never saved as players; players stay tied). */
   recipientSource: recipientSourceSchema,
   /** Conta escolhida (opção da casa); null/ausente = padrão da casa. */
   providerAccountId: dbUuid().nullable().optional(),

@@ -807,41 +807,59 @@ describe("processSmsCampaignTick with an external phone list", () => {
     ]);
   });
 
-  it("drops numbers that registered before the first send and keeps creation-time exclusions", async () => {
-    const c = campaign(external(3), {
-      recipient_source: "external_list",
-      unresolved_recipients: [{ phone: "+5511900000099", reason: "ja_jogador" }],
-    });
+  it("a number that registered before the first send still receives, tied to the player", async () => {
+    const c = campaign(external(3), { recipient_source: "external_list" });
     const { state, deps } = world();
-    deps.findRegisteredPhones = async (_tenant, phones) =>
-      new Set(phones.filter((p) => p === phone(2)));
+    deps.findRegisteredPlayers = async (_tenant, phones) =>
+      new Map(phones.filter((p) => p === phone(2)).map((p) => [p, pid(2)]));
     const r = await processSmsCampaignTick(c, deps, { deadline: 45_000 });
-    expect(r.sent).toBe(2);
-    expect(state.sendCalls).not.toContain(await campaignDeliveryKey(c.id, `phone:${phone(2)}`));
-    expect(state.patches[0]).toMatchObject({ total_count: 2 });
-    expect(state.unresolved).toEqual([
-      { phone: "+5511900000099", reason: "ja_jogador" },
-      { phone: phone(2), reason: "ja_jogador" },
+    expect(r).toMatchObject({ sent: 3, status: "enviado" });
+    expect(state.sendCalls).toEqual([
+      await campaignDeliveryKey(c.id, `phone:${phone(1)}`),
+      await campaignDeliveryKey(c.id, pid(2)),
+      await campaignDeliveryKey(c.id, `phone:${phone(3)}`),
     ]);
+    expect(state.patches[0]).toMatchObject({
+      recipients: [
+        { phone: phone(1), playerId: null, external: true },
+        { phone: phone(2), playerId: pid(2), external: true },
+        { phone: phone(3), playerId: null, external: true },
+      ],
+    });
   });
 
   it("does not re-check registrations after the first recipient went out", async () => {
     const c = campaign(external(3), { recipient_source: "external_list", sent_cursor: 1 });
     const { deps } = world();
     let checked = false;
-    deps.findRegisteredPhones = async () => {
+    deps.findRegisteredPlayers = async () => {
       checked = true;
-      return new Set();
+      return new Map();
     };
     const r = await processSmsCampaignTick(c, deps, { deadline: 45_000 });
     expect(checked).toBe(false);
     expect(r.sent).toBe(2);
   });
 
-  it("fails with a list-specific reason when every number is already a player", async () => {
+  it("sends when every number is already a player, each tied to the player", async () => {
     const c = campaign(external(2), { recipient_source: "external_list" });
     const { state, deps } = world();
-    deps.findRegisteredPhones = async (_tenant, phones) => new Set(phones);
+    deps.findRegisteredPlayers = async (_tenant, phones) =>
+      new Map(phones.map((p, i) => [p, pid(i + 1)]));
+    const r = await processSmsCampaignTick(c, deps, { deadline: 45_000 });
+    expect(r).toMatchObject({ sent: 2, status: "enviado" });
+    expect(state.sendCalls).toEqual([
+      await campaignDeliveryKey(c.id, pid(1)),
+      await campaignDeliveryKey(c.id, pid(2)),
+    ]);
+  });
+
+  it("fails with a list-specific reason when no number can receive", async () => {
+    const c = campaign(
+      [{ phone: phone(1), playerId: null, external: true, unresolvedReason: "sem_consentimento" }],
+      { recipient_source: "external_list" },
+    );
+    const { state, deps } = world();
     const r = await processSmsCampaignTick(c, deps, { deadline: 45_000 });
     expect(r.status).toBe("falhou");
     expect(String(lastPatch(state.patches).last_error)).toContain("Nenhum número da lista");

@@ -153,7 +153,7 @@ type AudienceOption = {
 };
 type ResolvedAudience = ResolvedCampaignAudience;
 
-/** Audience option of SMS/voice campaigns to numbers that are not players. */
+/** Audience option of SMS/voice campaigns to a pasted phone list (leads and players). */
 const EXTERNAL_LIST_ID = "external:list";
 /** Audience option of e-mail campaigns to addresses that are not players. */
 const EXTERNAL_EMAIL_LIST_ID = "external:emails";
@@ -705,7 +705,7 @@ export function ChannelCampaignComposer({
           : (audience?.eligibleTotal ?? 0);
   // ENV-06: a campanha de SMS só envia a quem corresponde a um jogador
   // cadastrado; os demais são reportados. A prévia usa o mesmo resolvedor do envio.
-  // Lista externa: o inverso — só vai para quem ainda NÃO é jogador.
+  // Lista externa: vai para leads e também para jogadores cadastrados (vinculados ao cadastro).
   const smsPhones =
     channel === "sms" && isPhoneList ? externalList.phones : (audience?.eligibleIdentifiers ?? []);
   const smsRecipientPreview = useQuery({
@@ -820,7 +820,7 @@ export function ChannelCampaignComposer({
     expertCapBlock,
     smsPreview && recipients > 0 && smsPreview.resolved === 0
       ? isPhoneList
-        ? "Nenhum número da lista pode receber: todos já são jogadores ou foram bloqueados."
+        ? "Nenhum número da lista pode receber: todos foram bloqueados."
         : "Nenhum destinatário deste público corresponde a um jogador cadastrado."
       : null,
   ].filter((issue): issue is string => Boolean(issue));
@@ -1452,7 +1452,7 @@ export function ChannelCampaignComposer({
                     <SelectContent>
                       {channel === "sms" && !isExpert ? (
                         <SelectItem value={EXTERNAL_LIST_ID}>
-                          Lista de números · quem ainda não é jogador
+                          Lista de números · leads e jogadores
                         </SelectItem>
                       ) : null}
                       {channel === "voice" && !isExpert ? (
@@ -1545,9 +1545,9 @@ export function ChannelCampaignComposer({
                       {channel === "sms" ? (
                         <p className="text-meta text-muted-foreground">
                           {num(externalList.phones.length)} número(s) válido(s). Os números não são
-                          salvos como jogadores e quem já é jogador da casa fica de fora. Se a
-                          pessoa clicar no link e se cadastrar com o mesmo telefone, o cadastro e os
-                          depósitos entram no relatório da campanha.
+                          salvos como jogadores. Quem já é jogador da casa também recebe, vinculado
+                          ao próprio cadastro; se um lead clicar no link e se cadastrar com o mesmo
+                          telefone, o cadastro e os depósitos entram no relatório da campanha.
                         </p>
                       ) : (
                         <p className="text-meta text-muted-foreground">

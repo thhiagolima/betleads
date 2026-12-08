@@ -169,7 +169,7 @@ describe("ChannelCampaignComposer — house", () => {
 
   it("keeps the house-only controls", () => {
     const sms = render("sms");
-    expect(sms).toContain("Lista de números · quem ainda não é jogador");
+    expect(sms).toContain("Lista de números · leads e jogadores");
     expect(sms).toContain("Domínio do encurtador");
     expect(sms).toContain("Novo template");
     expect(sms).not.toContain(EXPERT_APPROVAL_NOTICE);

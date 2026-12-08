@@ -43,7 +43,7 @@ export type SmsCampaignRow = {
   audience_criteria?: unknown;
   /** When the rule was materialized into `recipients` (once, on the first tick). */
   audience_resolved_at?: string | null;
-  /** 'external_list': phones that are not players (see campaign-external-list.ts). */
+  /** 'external_list': a pasted phone list, leads and players (see campaign-external-list.ts). */
   recipient_source?: string | null;
   unresolved_recipients?: unknown;
   /** Área do Expert: owner of the campaign (null = house). */
@@ -59,7 +59,10 @@ export type AudienceTarget = { phone: string; playerId: string | null };
 export type CampaignTarget = {
   phone: string;
   playerId: string | null;
-  /** Number of an external list: sent without a player (never resolved to one). */
+  /**
+   * Number of an external list. Sent without a player, or tied to the player
+   * of the house that owns the number (`playerId`); never re-resolved.
+   */
   external?: boolean;
   /** Set once the recipient was classified as not sendable; it is skipped forever. */
   unresolvedReason?: UnresolvedReason | null;
@@ -226,8 +229,8 @@ export type CampaignDispatchDeps = {
    * chose (rule audiences only know phones: playerId null).
    */
   resolveAudienceTargets?: (tenantId: string, criteria: unknown) => Promise<AudienceTarget[]>;
-  /** External lists: which of these phones registered as players meanwhile. */
-  findRegisteredPhones?: (tenantId: string, phones: string[]) => Promise<Set<string>>;
+  /** External lists: phones that registered as players meanwhile -> player id. */
+  findRegisteredPlayers?: (tenantId: string, phones: string[]) => Promise<Map<string, string>>;
   /** SMS channel on for the house (tenant_channels); absent = always on. */
   channelEnabled?: (tenantId: string) => Promise<boolean>;
   /**
@@ -475,15 +478,16 @@ export async function processSmsCampaignTick(
   }
 
   // 1b. External list: a number that registered as a player between the
-  // creation and the first send is left out (the list targets non-players).
-  // Runs until the first recipient goes out; re-running it is harmless.
+  // creation and the first send is tied to that player (clicks and conversions
+  // go to the player). Runs until the first recipient goes out, since the
+  // delivery key follows the player; re-running it is harmless.
   const externalIdx = targets
-    .map((t, i) => (t.external && !t.unresolvedReason ? i : -1))
+    .map((t, i) => (t.external && !t.unresolvedReason && !t.playerId ? i : -1))
     .filter((i) => i >= 0);
-  if (externalIdx.length > 0 && (c.sent_cursor ?? 0) === 0 && deps.findRegisteredPhones) {
-    let registered: Set<string>;
+  if (externalIdx.length > 0 && (c.sent_cursor ?? 0) === 0 && deps.findRegisteredPlayers) {
+    let registered: Map<string, string>;
     try {
-      registered = await deps.findRegisteredPhones(
+      registered = await deps.findRegisteredPlayers(
         c.tenant_id,
         externalIdx.map((i) => targets[i].phone),
       );
@@ -498,22 +502,11 @@ export async function processSmsCampaignTick(
     }
     const nowPlayers = externalIdx.filter((i) => registered.has(targets[i].phone));
     if (nowPlayers.length > 0) {
-      for (const i of nowPlayers) targets[i] = { ...targets[i], unresolvedReason: "ja_jogador" };
-      const sendableTotal = targets.filter(isSendableTarget).length;
-      const ok = await deps.updateCampaign(c, {
-        recipients: targets,
-        total_count: sendableTotal,
-      });
+      for (const i of nowPlayers)
+        targets[i] = { ...targets[i], playerId: registered.get(targets[i].phone)! };
+      const ok = await deps.updateCampaign(c, { recipients: targets });
       if (!ok) return { ...result, stopReason: "lock_lost" };
-      // Creation-time exclusions are only in unresolved_recipients: keep them.
-      const previous = parseUnresolvedRecipients(c.unresolved_recipients);
-      const merged = [...previous];
-      const known = new Set(previous.map((u) => `${u.reason}|${u.phone}`));
-      for (const u of unresolvedOf(targets)) {
-        if (!known.has(`${u.reason}|${u.phone}`)) merged.push(u);
-      }
-      c = { ...c, total_count: sendableTotal, recipients: targets, unresolved_recipients: merged };
-      await deps.persistUnresolved(c.id, merged);
+      c = { ...c, recipients: targets };
     }
   }
 
@@ -524,7 +517,7 @@ export async function processSmsCampaignTick(
       status: "falhou",
       last_error:
         c.recipient_source === "external_list"
-          ? `Nenhum número da lista pode receber: todos já são jogadores ou foram bloqueados (${unresolved} não enviado(s)). Veja o relatório da campanha.`
+          ? `Nenhum número da lista pode receber: todos foram bloqueados (${unresolved} não enviado(s)). Veja o relatório da campanha.`
           : `Nenhum destinatário corresponde a um jogador cadastrado (${unresolved} não enviado(s)). Veja o relatório da campanha.`,
       locked_at: null,
       locked_by: null,

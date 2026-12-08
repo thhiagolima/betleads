@@ -179,10 +179,25 @@ describe("journey control group in campaigns (F3)", () => {
     const result = await resolveCampaignRecipients(db as never, TENANT, [inputs[1]]);
     expect(result.resolved.map((r) => r.playerId)).toEqual([pid(2)]);
   });
+
+  it("an external phone list also keeps open control-group players out", async () => {
+    const db = fakeDb({ players, channel_consents: [], journey_enrollments: enrollments });
+    const result = await resolveExternalListRecipients(
+      db as never,
+      TENANT,
+      players.map((p) => p.telefone),
+    );
+    expect(result.phones).toEqual([players[0].telefone, players[2].telefone]);
+    expect([...result.players]).toEqual([
+      [players[0].telefone, pid(1)],
+      [players[2].telefone, pid(3)],
+    ]);
+    expect(result.unresolved).toEqual([{ phone: players[1].telefone, reason: "grupo_controle" }]);
+  });
 });
 
 describe("resolveExternalListRecipients (lista de números)", () => {
-  it("leaves players out, honors revoked consent, reports invalid and repeated numbers", async () => {
+  it("ties house players to their number, honors revoked consent, reports invalid and repeated numbers", async () => {
     const db = fakeDb({
       players: [
         { id: pid(1), tenant_id: TENANT, telefone: "+5511988880001" },
@@ -205,11 +220,11 @@ describe("resolveExternalListRecipients (lista de números)", () => {
       ],
       { chunkSize: 2 },
     );
-    expect(r.phones).toEqual(["+5511988880003", "+5511988880004"]);
+    expect(r.phones).toEqual(["+5511988880001", "+5511988880003", "+5511988880004"]);
+    expect([...r.players]).toEqual([["+5511988880001", pid(1)]]);
     expect(r.duplicates).toBe(1);
     expect(r.unresolved).toEqual([
       { phone: "999", reason: "telefone_invalido" },
-      { phone: "+5511988880001", reason: "ja_jogador" },
       { phone: "+5511988880002", reason: "sem_consentimento" },
     ]);
     const playerCalls = db.calls.filter((c) => c.table === "players");
