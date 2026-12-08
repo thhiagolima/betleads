@@ -627,6 +627,135 @@ describe("sendSmsBatch (ENV-10, Short Brasil bulk)", () => {
       });
       expect(credits.charged()).toBe(2);
     });
+
+    describe("Infobip bulk (whole batch in one request)", () => {
+      type InfobipBody = {
+        messages: Array<{
+          destinations: Array<{ to: string; messageId: string }>;
+          text: string;
+          callbackData: string;
+        }>;
+      };
+      let infobipBehaviour: (body: InfobipBody) => Response | Promise<Response>;
+      const pendingAll = (body: InfobipBody) =>
+        Response.json({
+          bulkId: "bulk-1",
+          messages: body.messages.map((m) => ({
+            messageId: m.destinations[0].messageId,
+            status: { groupId: 1, groupName: "PENDING" },
+          })),
+        });
+      const infobipBodies = () =>
+        vi
+          .mocked(fetch)
+          .mock.calls.filter(([url]) => String(url).includes("/sms/2/text/advanced"))
+          .map(([, init]) => JSON.parse(String(init?.body)) as InfobipBody);
+      const ib = (n: number) => item(n, { tenantId: OTHER, linkTrackingEnabled: false, campaignId: CAMPAIGN });
+
+      beforeEach(async () => {
+        vi.stubEnv("PROVIDER_CREDENTIALS_ENCRYPTION_KEY", "k".repeat(40));
+        vi.stubEnv("INFOBIP_SMS_CALLBACK_TOKEN", "cb-token");
+        fake.db.rows("provider_accounts").push({
+          id: OWN_ACCOUNT,
+          provider: "infobip",
+          label: "Infobip plataforma",
+          channels: ["sms"],
+          credentials_source: "db",
+          credentials_encrypted: await encryptProviderCredentials({ api_key: "infobip-key" }),
+          config: { base_url: "https://api.infobip.test" },
+          status: "active",
+        });
+        fake.db
+          .rows("tenant_channel_providers")
+          .push({ tenant_id: OTHER, channel: "sms", provider_account_id: OWN_ACCOUNT });
+        __resetProviderAccountsCacheForTests();
+        infobipBehaviour = pendingAll;
+        const shortBrasil = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          if (!String(url).includes("/sms/2/text/advanced")) return shortBrasil(url, init);
+          return infobipBehaviour(JSON.parse(String(init?.body)));
+        });
+      });
+
+      it("1.200 recipients go out in ONE request, one personalised message per recipient keyed by its delivery key", async () => {
+        const items = Array.from({ length: 1200 }, (_, i) => ib(i + 1));
+        const r = await sendSmsBatch(items);
+
+        expect(r.httpCalls).toBe(1);
+        expect(r.lotes).toEqual(["bulk-1"]);
+        const [body] = infobipBodies();
+        expect(infobipBodies()).toHaveLength(1);
+        expect(body.messages).toHaveLength(1200);
+        expect(body.messages[0]).toMatchObject({
+          destinations: [{ to: "5511910000001", messageId: key(1) }],
+          text: "Oi Jogador 1, sua oferta: https://casa.example/promo",
+          callbackData: key(1),
+        });
+        expect(r.outcomes.every((o) => o.status === "accepted")).toBe(true);
+        expect(logFor(key(1200))[0]).toMatchObject({
+          provider: "infobip",
+          provider_account_id: OWN_ACCOUNT,
+          provider_message_id: key(1200),
+          campaign_id: CAMPAIGN,
+          status: "sent",
+          delivery_status: "sent",
+        });
+        expect(credits.charged()).toBe(1200);
+      });
+
+      it("messages Infobip rejects fail final and are refunded; the others are sent", async () => {
+        infobipBehaviour = (body) =>
+          Response.json({
+            bulkId: "bulk-2",
+            messages: body.messages.map((m, i) => ({
+              messageId: m.destinations[0].messageId,
+              status:
+                i === 1
+                  ? { groupId: 5, groupName: "REJECTED", name: "REJECTED_DESTINATION", description: "Destino inválido" }
+                  : { groupId: 1, groupName: "PENDING" },
+            })),
+          });
+        const r = await sendSmsBatch([ib(1), ib(2), ib(3)]);
+
+        expect(r.outcomes.map((o) => [o.status, o.retryable])).toEqual([
+          ["accepted", false],
+          ["rejected", false],
+          ["accepted", false],
+        ]);
+        expect(r.outcomes[1].error).toContain("Destino inválido");
+        expect(logFor(key(2))[0]).toMatchObject({ status: "error", delivery_status: "failed" });
+        expect(credits.charged()).toBe(2);
+      });
+
+      it("an account refusal (HTTP 401) fails the whole batch retryable as provider_account, refunded", async () => {
+        infobipBehaviour = () =>
+          Response.json(
+            { requestError: { serviceException: { text: "Invalid login details" } } },
+            { status: 401 },
+          );
+        const r = await sendSmsBatch([ib(1), ib(2)]);
+
+        expect(r.outcomes.map((o) => [o.status, o.retryable, o.errorKind])).toEqual([
+          ["failed", true, "provider_account"],
+          ["failed", true, "provider_account"],
+        ]);
+        expect(credits.charged()).toBe(0);
+        expect(logFor(key(1))[0]).toMatchObject({ status: "error", delivery_status: "failed" });
+      });
+
+      it("a 5xx keeps the batch as pending confirmation, matchable by the callback (never resent)", async () => {
+        infobipBehaviour = () => new Response("boom", { status: 502 });
+        const r = await sendSmsBatch([ib(1)]);
+
+        expect(r.outcomes[0]).toMatchObject({ status: "pending_confirmation", ok: true, retryable: false });
+        expect(logFor(key(1))[0]).toMatchObject({
+          status: "sent",
+          delivery_status: "unconfirmed",
+          provider_message_id: key(1),
+        });
+        expect(credits.charged()).toBe(1);
+      });
+    });
   });
 
   it("missing credentials: nothing logged, charged or sent", async () => {

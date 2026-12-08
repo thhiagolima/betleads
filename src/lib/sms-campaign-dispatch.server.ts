@@ -207,6 +207,11 @@ export type CampaignDispatchDeps = {
     campaign: SmsCampaignRow;
     items: CampaignSendItem[];
   }) => Promise<SendOutcome[]>;
+  /**
+   * Infobip bulk: no tick quota, channel budget nor batch size. The whole
+   * remaining audience goes to `sendBatch` in one batch (one request).
+   */
+  unthrottled?: boolean;
   /** SMS provider breaker; absent = always closed. */
   providerGate?: () => Promise<ProviderGateDecision>;
   /**
@@ -532,10 +537,14 @@ export async function processSmsCampaignTick(
   // Bulk path: as fast as the provider allows. The pace comes from the
   // channel budget (channel_rate_limits, sized to the account limit), not from
   // rate_per_minute, which the composer always fills with the 1000 default.
+  // Infobip bulk (unthrottled): everything left, in one batch, this tick.
   const bulk = Boolean(deps.sendBatch);
-  const quota = bulk
-    ? SMS_CAMPAIGN_MAX_PER_TICK
-    : campaignTickQuota(rate, opts.tickSeconds ?? SMS_CAMPAIGN_TICK_SECONDS);
+  const unthrottled = bulk && deps.unthrottled === true;
+  const quota = unthrottled
+    ? Number.POSITIVE_INFINITY
+    : bulk
+      ? SMS_CAMPAIGN_MAX_PER_TICK
+      : campaignTickQuota(rate, opts.tickSeconds ?? SMS_CAMPAIGN_TICK_SECONDS);
   const cap = deps.sendConcurrencyCap ? await deps.sendConcurrencyCap(c) : null;
   const concurrency =
     cap && cap > 0 ? Math.min(campaignConcurrency(rate), cap) : campaignConcurrency(rate);
@@ -571,9 +580,11 @@ export async function processSmsCampaignTick(
     const want =
       gate.mode === "probe"
         ? 1
-        : bulk
-          ? campaignBulkBatchSize(quota - processedSendable)
-          : campaignBatchSize(concurrency, quota - processedSendable);
+        : unthrottled
+          ? targets.length
+          : bulk
+            ? campaignBulkBatchSize(quota - processedSendable)
+            : campaignBatchSize(concurrency, quota - processedSendable);
 
     // Collect the next window in cursor order: skipped (unresolved) entries are
     // free; sendable ones count towards the batch size.
@@ -623,7 +634,7 @@ export async function processSmsCampaignTick(
     // itself at the bucket rate) until the deadline or the quota. Only
     // MAX_ZERO_GRANTS empty grants in a row (channel paused/contended) stop it.
     const sendCount = batch.filter((it) => it.kind === "send").length;
-    if (sendCount > 0) {
+    if (sendCount > 0 && !unthrottled) {
       const granted = Math.max(
         0,
         Math.min(sendCount, await deps.acquireSendBudget(c.tenant_id, sendCount)),

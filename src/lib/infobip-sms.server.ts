@@ -1,6 +1,7 @@
 // Infobip SMS adapter (POST /sms/2/text/advanced), for houses whose SMS
 // account is an Infobip account (docs/ESCOPO_PROVEDORES_POR_CASA_2026-10-28.md,
-// Fase 4). One message per request, like the Short Brasil single path.
+// Fase 4). postInfobipSms sends one message per request (journeys, manual
+// sends); postInfobipSmsBulk sends a whole campaign batch in one request.
 //
 // Our idempotency key goes out as the message id and as callbackData, so the
 // delivery report (/api/public/infobip/sms/events) finds the sms_send_logs
@@ -107,6 +108,143 @@ function accountReasonOf(
   const name = String(status?.name ?? "").toUpperCase();
   if (/NOT_ENOUGH_CREDITS|NO_CREDIT|INSUFFICIENT/.test(name)) return "no_balance";
   return null;
+}
+
+/** Bulk request: a 5k-message payload may take longer than one SMS, even on an owned account. */
+export const INFOBIP_SMS_BULK_TIMEOUT_MS = 60_000;
+
+export type InfobipBulkMessage = {
+  /** Digits only (E.164 without "+"). */
+  to: string;
+  text: string;
+  /** Our idempotency key: goes out as messageId and callbackData. */
+  key: string;
+};
+
+export type InfobipBulkCall =
+  | { kind: "misconfigured"; error: string }
+  | { kind: "transport"; errorKind: ProviderErrorKind; error: string; timedOut: boolean }
+  | {
+      kind: "response";
+      status: number;
+      body: unknown;
+      /** Our keys Infobip accepted (PENDING); the message id is the key itself. */
+      accepted: Set<string>;
+      /** Our key -> reason, messages Infobip refused in the immediate answer. */
+      rejected: Map<string, string>;
+      /** The ACCOUNT was refused (auth / no credits): not the leads' fault. */
+      accountReason: ProviderAccountReason | null;
+      errorSummary: string;
+      bulkId: string | null;
+    };
+
+/**
+ * N personalised SMS through one Infobip account in ONE request (each
+ * recipient its own message, text and messageId). No house guard, billing or
+ * log: sendSmsBatch (sms-bulk.server.ts) owns those.
+ */
+export async function postInfobipSmsBulk(
+  account: InfobipAccount,
+  messages: InfobipBulkMessage[],
+): Promise<InfobipBulkCall> {
+  if (!account.baseUrl || !account.apiKey) {
+    return { kind: "misconfigured", error: "Conta Infobip sem URL base ou API key" };
+  }
+  let reportUrl: string | null;
+  try {
+    reportUrl = await notifyUrl(account);
+  } catch (error) {
+    // Owned account without a readable callback token: nothing is sent.
+    const reason = error instanceof Error ? error.message : String(error);
+    return { kind: "misconfigured", error: `Token de callback da conta indisponível: ${reason}` };
+  }
+  const payload = {
+    messages: messages.map((m) => ({
+      destinations: [{ to: m.to, messageId: m.key }],
+      ...(account.smsFrom ? { from: account.smsFrom } : {}),
+      text: m.text,
+      callbackData: m.key,
+      ...(reportUrl ? { notifyUrl: reportUrl, notifyContentType: "application/json" } : {}),
+    })),
+  };
+
+  let response: Response;
+  let text: string;
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    try {
+      ({ response, text } = await fetchTextWithTimeout(
+        `${account.baseUrl}/sms/2/text/advanced`,
+        {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            Authorization: `App ${account.apiKey}`,
+          },
+          body: JSON.stringify(payload),
+        },
+        INFOBIP_SMS_BULK_TIMEOUT_MS,
+        `Infobip não respondeu em ${INFOBIP_SMS_BULK_TIMEOUT_MS / 1000}s`,
+      ));
+      break;
+    } catch (error) {
+      // B1: only a request that provably never left is retried.
+      const errorKind = transportErrorKind(error);
+      if (errorKind === "not_sent" && attempt < NOT_SENT_MAX_ATTEMPTS) {
+        await new Promise((r) => setTimeout(r, 800 * attempt));
+        continue;
+      }
+      return {
+        kind: "transport",
+        errorKind,
+        error: error instanceof Error ? error.message : String(error),
+        timedOut: isProviderRequestTimeout(error),
+      };
+    }
+  }
+
+  const body = parseBody(text);
+  const accepted = new Set<string>();
+  const rejected = new Map<string, string>();
+  let accountReason = accountReasonOf(response.status, null);
+  const list = (body as { messages?: unknown } | null)?.messages;
+  if (response.ok && Array.isArray(list)) {
+    for (const entry of list) {
+      const m = (entry ?? {}) as Record<string, unknown>;
+      const messageId = typeof m.messageId === "string" ? m.messageId : null;
+      if (!messageId) continue;
+      const status = m.status && typeof m.status === "object" ? (m.status as InfobipStatus) : null;
+      // Same rule as postInfobipSms: PENDING is accepted, anything else did not go out.
+      if (status?.groupId === 1 || String(status?.groupName ?? "").toUpperCase() === "PENDING") {
+        accepted.add(messageId);
+        continue;
+      }
+      accountReason ??= accountReasonOf(response.status, status);
+      rejected.set(
+        messageId,
+        `Infobip recusou o SMS: ${status?.description || status?.name || "sem detalhe"}`,
+      );
+    }
+  }
+  const detail = requestErrorText(body) || `HTTP ${response.status}`;
+  const bulkId = (body as { bulkId?: unknown } | null)?.bulkId;
+  return {
+    kind: "response",
+    status: response.status,
+    body,
+    accepted,
+    rejected,
+    accountReason,
+    errorSummary:
+      accountReason === "auth"
+        ? `A Infobip recusou as credenciais da conta (${detail})`
+        : accountReason === "no_balance"
+          ? `Conta Infobip sem crédito (${detail})`
+          : `Infobip recusou o lote: ${detail}`,
+    bulkId: typeof bulkId === "string" ? bulkId : null,
+  };
 }
 
 /** One SMS through one Infobip account (no house guard, billing or log: callers own those). */

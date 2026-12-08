@@ -460,6 +460,19 @@ describe("processSmsCampaignTick with sendBatch (ENV-10 bulk)", () => {
     expect(w.batches.map((b) => b.length)).toEqual([500, 500, 500, 100]);
   });
 
+  it("Infobip (unthrottled): the whole audience in ONE batch, no budget nor 5k tick cap", async () => {
+    const w = batchWorld({ budget: () => 0 });
+    w.deps.unthrottled = true;
+    const r = await processSmsCampaignTick(
+      campaign(recipients(7000), { rate_per_minute: 10 }),
+      w.deps,
+      { deadline: 45_000 },
+    );
+    expect(r).toMatchObject({ sent: 7000, status: "enviado" });
+    expect(w.batches.map((b) => b.length)).toEqual([7000]);
+    expect(w.budgetAsks).toEqual([]);
+  });
+
   it("pending confirmation counts as sent and is deduped on the next run", async () => {
     const w = batchWorld();
     w.setBehaviour((key) => {

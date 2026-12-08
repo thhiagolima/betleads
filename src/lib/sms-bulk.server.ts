@@ -27,6 +27,13 @@
 //                                  -> whole chunk 'error' + refund; `retryable`
 //                                     tells the caller whether resending later
 //                                     is safe
+//
+// Infobip accounts (transport 'infobip-bulk') go through the same pipeline in
+// ONE request for the whole batch (POST /sms/2/text/advanced with one message
+// per recipient, postInfobipSmsBulk), no chunking and independent of
+// SMS_BULK_ENABLED. The delivery key is the Infobip messageId, so the
+// write-ahead row already carries provider_message_id and an early callback
+// (or one after an unknown outcome) finds it.
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Json } from "@/integrations/supabase/types";
 import { assertTenantCanOperate, assertTenantNotDemoForSend } from "./tenant-access.server";
@@ -39,6 +46,7 @@ import {
   isUnknownShortBrasilRefusal,
   smsProviderAccountReason,
   transportErrorKind,
+  type ProviderAccountReason,
   type ProviderErrorKind,
 } from "./rate-limit/transport-errors";
 import {
@@ -70,6 +78,7 @@ import {
   isOwnedAccount,
   ProviderAccountUnavailableError,
   resolveSmsAccount,
+  type InfobipAccount,
   type ShortBrasilAccount,
   type SmsAccount,
 } from "./provider-accounts.server";
@@ -80,6 +89,7 @@ import {
   tryAcquireAccountSlot,
 } from "./owned-account-isolation.server";
 import { noteOwnedSmsTransport } from "./sms-account-gates.server";
+import { postInfobipSmsBulk } from "./infobip-sms.server";
 
 /** Items per HTTP request. The provider accepts 5000; 500 limits the blast radius. */
 export const SMS_BULK_CHUNK_SIZE = 500;
@@ -101,6 +111,8 @@ export type SmsBatchItem = {
   deliveryKey: string;
   playerId: string | null;
   triggerName?: string | null;
+  /** Campaign that sent it (kept on the log row, like the single path). */
+  campaignId?: string | null;
   linkTrackingEnabled?: boolean;
   linkTrackingOrigin?: Pick<
     LinkTrackingContext,
@@ -162,13 +174,15 @@ function groupBy<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
 }
 
 /**
- * Short Brasil bulk needs the legacy usuario/chave; the Bearer API and every
- * Infobip account stay on the single path (one request per recipient).
+ * Infobip accounts send the whole batch in one request; Short Brasil bulk
+ * needs the legacy usuario/chave; the Bearer API stays on the single path
+ * (one request per recipient).
  */
 export function smsBulkTransport(
   account: SmsAccount = envShortBrasilAccount(),
-): "short-brasil-bulk" | "single" | "misconfigured" {
-  if (account.provider === "infobip" || account.shortcodeToken) return "single";
+): "short-brasil-bulk" | "infobip-bulk" | "single" | "misconfigured" {
+  if (account.provider === "infobip") return "infobip-bulk";
+  if (account.shortcodeToken) return "single";
   return account.usuario && account.chave ? "short-brasil-bulk" : "misconfigured";
 }
 
@@ -190,7 +204,7 @@ type LogRow = {
   to_phone: string;
   content: string;
   status: "sent" | "error";
-  provider: "short-brasil";
+  provider: SmsLogProvider;
   provider_response: Json;
   error: string | null;
   idempotency_key: string | null;
@@ -203,7 +217,13 @@ type LogRow = {
   billed_units?: number | null;
   /** Conta de provedor do envio; só nas linhas que de fato vão ao provedor. */
   provider_account_id?: string | null;
+  campaign_id?: string | null;
 };
+
+type SmsLogProvider = "short-brasil" | "infobip";
+
+const logProviderOf = (account: SmsAccount): SmsLogProvider =>
+  account.provider === "infobip" ? "infobip" : "short-brasil";
 
 const db = () => supabaseAdmin as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -220,8 +240,11 @@ async function runLimited<T>(items: T[], concurrency: number, fn: (item: T) => P
   );
 }
 
-function logRow(p: Omit<LogRow, "provider">): LogRow {
-  return { ...p, provider: "short-brasil" };
+function logRow(
+  p: Omit<LogRow, "provider">,
+  provider: SmsLogProvider = "short-brasil",
+): LogRow {
+  return { ...p, provider };
 }
 
 async function insertLogs(rows: LogRow[]) {
@@ -381,39 +404,29 @@ function loteId(body: unknown): string | null {
   return typeof id === "string" || typeof id === "number" ? String(id) : null;
 }
 
-/**
- * Sends one chunk that already has logs written ahead and credits reserved.
- * Returns the outcome per prepared item (same order).
- */
-async function sendChunk(
-  account: ShortBrasilAccount,
-  chunk: Prepared[],
-): Promise<{
+type ChunkResult = {
   outcomes: Array<Omit<SmsBatchOutcome, "deliveryKey">>;
   lote: string | null;
-}> {
-  const payload = {
-    bulk: chunk.map((p) => ({
-      celular: p.cell,
-      mensagem: p.content,
-      parceiroId: p.item.deliveryKey,
-    })),
-  };
+};
 
-  const refund = async (items: Prepared[], reason: string) =>
-    runLimited(items, CREDIT_CONCURRENCY, async (p) => {
-      if (p.billingReferenceId)
-        await refundSmsCredit(p.item.tenantId, p.billingReferenceId, reason);
-    });
-  const dispatches = (items: Prepared[]) => items.flatMap((p) => p.dispatchIds);
+const refundChunk = async (items: Prepared[], reason: string) =>
+  runLimited(items, CREDIT_CONCURRENCY, async (p) => {
+    if (p.billingReferenceId) await refundSmsCredit(p.item.tenantId, p.billingReferenceId, reason);
+  });
+const dispatchesOf = (items: Prepared[]) => items.flatMap((p) => p.dispatchIds);
 
-  const unknown = async (reason: string, errorKind: ProviderErrorKind | null) => {
+/** Settlements of a chunk the provider answered as a whole (any provider). */
+function chunkSettlements(chunk: Prepared[]) {
+  const unknown = async (
+    reason: string,
+    errorKind: ProviderErrorKind | null,
+  ): Promise<ChunkResult> => {
     await updateLogs(
       chunk.map((p) => p.logId),
       { delivery_status: "unconfirmed", error: reason },
       true,
     );
-    await markTrackedDispatchesSent(dispatches(chunk));
+    await markTrackedDispatchesSent(dispatchesOf(chunk));
     console.warn("[sms-bulk] outcome unknown; items kept as sent, awaiting callback", {
       items: chunk.length,
       reason,
@@ -434,13 +447,13 @@ async function sendChunk(
     retryable: boolean,
     errorKind: ProviderErrorKind | null,
     insufficientFunds = false,
-  ) => {
+  ): Promise<ChunkResult> => {
     await updateLogs(
       chunk.map((p) => p.logId),
       { status: "error", delivery_status: "failed", error: reason },
     );
-    await refund(chunk, reason);
-    await markTrackedDispatchesFailed(dispatches(chunk));
+    await refundChunk(chunk, reason);
+    await markTrackedDispatchesFailed(dispatchesOf(chunk));
     return {
       lote: null,
       outcomes: chunk.map(() => ({
@@ -453,6 +466,149 @@ async function sendChunk(
       })),
     };
   };
+  return { unknown, wholeChunkFailed };
+}
+
+/**
+ * Settles a chunk the provider answered item by item: accepted rows get the
+ * provider id and 'sent'; the others fail and are refunded. An item whose
+ * refusal was about the ACCOUNT comes back retryable (`provider_account`).
+ */
+async function settleItemizedChunk(args: {
+  account: SmsAccount;
+  chunk: Prepared[];
+  /** Delivery key -> provider message id. */
+  accepted: Map<string, string>;
+  rejected: Map<string, string>;
+  accountRejected: Set<string>;
+  /** Reported after the success note, so the account refusal wins in the breaker. */
+  accountFailure: { reason: ProviderAccountReason; error: string } | null;
+  absentReason: string;
+  lote: string | null;
+  sendStartedAt: Date;
+}): Promise<ChunkResult> {
+  const { account, chunk, accepted: map, lote } = args;
+  const provider = logProviderOf(account);
+  if (map.size > 0) await noteSmsProviderSuccess(args.sendStartedAt, smsBreakerKey(account.id));
+  if (args.accountFailure) {
+    await reportSmsProviderAccountFailure({
+      ...args.accountFailure,
+      sendStartedAt: args.sendStartedAt,
+      key: smsBreakerKey(account.id),
+    });
+  }
+  const ok = chunk.filter((p) => map.has(p.item.deliveryKey));
+  const rejected = chunk.filter((p) => !map.has(p.item.deliveryKey));
+  const reasonFor = (p: Prepared) => args.rejected.get(p.item.deliveryKey) ?? args.absentReason;
+
+  if (ok.length > 0) {
+    // Provider id per row: one upsert. delivery_status/error/last_callback are
+    // left out so an early callback is never overwritten.
+    const { error } = await db()
+      .from("sms_send_logs")
+      .upsert(
+        ok.map((p) => ({
+          id: p.logId,
+          to_phone: p.phone,
+          content: p.content,
+          status: "sent",
+          provider,
+          idempotency_key: p.item.deliveryKey,
+          provider_message_id: map.get(p.item.deliveryKey)!,
+          provider_response:
+            provider === "infobip"
+              ? {
+                  bulk: true,
+                  bulk_id: lote,
+                  messageId: map.get(p.item.deliveryKey)!,
+                  billing_reference_id: p.billingReferenceId,
+                  credit_reserved: Boolean(p.billingReferenceId),
+                }
+              : {
+                  bulk: true,
+                  lote_id: lote,
+                  id: map.get(p.item.deliveryKey)!,
+                  parceiroId: p.item.deliveryKey,
+                  billing_reference_id: p.billingReferenceId,
+                  credit_reserved: Boolean(p.billingReferenceId),
+                },
+          player_id: p.item.playerId,
+          trigger_name: p.item.triggerName ?? null,
+          tenant_id: p.item.tenantId,
+          billed_units: p.billedUnits,
+        })),
+        { onConflict: "id" },
+      );
+    if (error) console.error("[sms-bulk] falha ao gravar ids do provedor", { error: error.message });
+    await updateLogs(
+      ok.map((p) => p.logId),
+      { delivery_status: "sent" },
+      true,
+    );
+    await markTrackedDispatchesSent(dispatchesOf(ok));
+  }
+  if (rejected.length > 0) {
+    for (const [reason, group] of groupBy(rejected, reasonFor)) {
+      await updateLogs(
+        group.map((p) => p.logId),
+        { status: "error", delivery_status: "failed", error: reason },
+      );
+      await refundChunk(group, reason);
+    }
+    await markTrackedDispatchesFailed(dispatchesOf(rejected));
+  }
+  console.info("[sms-bulk] lote enviado", {
+    provider,
+    lote,
+    items: chunk.length,
+    accepted: ok.length,
+    rejected: rejected.length,
+  });
+  return {
+    lote,
+    outcomes: chunk.map((p) =>
+      map.has(p.item.deliveryKey)
+        ? {
+            status: "accepted" as const,
+            ok: true,
+            retryable: false,
+            providerMessageId: map.get(p.item.deliveryKey)!,
+            logId: p.logId,
+          }
+        : args.accountRejected.has(p.item.deliveryKey)
+          ? {
+              // Refunded above; the account was refused, not this number.
+              status: "failed" as const,
+              ok: false,
+              retryable: true,
+              errorKind: "provider_account" as const,
+              error: reasonFor(p),
+              logId: p.logId,
+            }
+          : {
+              status: "rejected" as const,
+              ok: false,
+              retryable: false,
+              error: reasonFor(p),
+              logId: p.logId,
+            },
+    ),
+  };
+}
+
+/**
+ * Sends one chunk that already has logs written ahead and credits reserved.
+ * Returns the outcome per prepared item (same order).
+ */
+async function sendChunk(account: ShortBrasilAccount, chunk: Prepared[]): Promise<ChunkResult> {
+  const payload = {
+    bulk: chunk.map((p) => ({
+      celular: p.cell,
+      mensagem: p.content,
+      parceiroId: p.item.deliveryKey,
+    })),
+  };
+  const { unknown, wholeChunkFailed } = chunkSettlements(chunk);
 
   const sendStartedAt = new Date();
   let call: ProviderCall;
@@ -510,106 +666,102 @@ async function sendChunk(
     );
   }
 
-  const map = mapping.accepted;
-  const lote = loteId(call.body);
-  if (map.size > 0) await noteSmsProviderSuccess(sendStartedAt, smsBreakerKey(account.id));
-  if (mapping.accountRejected.size > 0) {
-    const first = chunk.find((p) => mapping.accountRejected.has(p.item.deliveryKey));
-    await reportSmsProviderAccountFailure({
-      reason: "auth",
-      error: first ? (mapping.rejected.get(first.item.deliveryKey) ?? "Short Brasil 101/505") : "Short Brasil 101/505",
-      sendStartedAt,
-      key: smsBreakerKey(account.id),
-    });
-  }
-  const ok = chunk.filter((p) => map.has(p.item.deliveryKey));
-  const rejected = chunk.filter((p) => !map.has(p.item.deliveryKey));
-  const absentReason = "Short Brasil não aceitou esta mensagem no lote";
-  const reasonFor = (p: Prepared) => mapping.rejected.get(p.item.deliveryKey) ?? absentReason;
-
-  if (ok.length > 0) {
-    // Provider id per row: one upsert. delivery_status/error/last_callback are
-    // left out so an early callback is never overwritten.
-    const { error } = await db()
-      .from("sms_send_logs")
-      .upsert(
-        ok.map((p) => ({
-          id: p.logId,
-          to_phone: p.phone,
-          content: p.content,
-          status: "sent",
-          provider: "short-brasil",
-          idempotency_key: p.item.deliveryKey,
-          provider_message_id: map.get(p.item.deliveryKey)!,
-          provider_response: {
-            bulk: true,
-            lote_id: lote,
-            id: map.get(p.item.deliveryKey)!,
-            parceiroId: p.item.deliveryKey,
-            billing_reference_id: p.billingReferenceId,
-            credit_reserved: Boolean(p.billingReferenceId),
-          },
-          player_id: p.item.playerId,
-          trigger_name: p.item.triggerName ?? null,
-          tenant_id: p.item.tenantId,
-          billed_units: p.billedUnits,
-        })),
-        { onConflict: "id" },
-      );
-    if (error) console.error("[sms-bulk] falha ao gravar ids do provedor", { error: error.message });
-    await updateLogs(
-      ok.map((p) => p.logId),
-      { delivery_status: "sent" },
-      true,
-    );
-    await markTrackedDispatchesSent(dispatches(ok));
-  }
-  if (rejected.length > 0) {
-    for (const [reason, group] of groupBy(rejected, reasonFor)) {
-      await updateLogs(
-        group.map((p) => p.logId),
-        { status: "error", delivery_status: "failed", error: reason },
-      );
-      await refund(group, reason);
-    }
-    await markTrackedDispatchesFailed(dispatches(rejected));
-  }
-  console.info("[sms-bulk] lote enviado", {
-    lote,
-    items: chunk.length,
-    accepted: ok.length,
-    rejected: rejected.length,
-  });
-  return {
-    lote,
-    outcomes: chunk.map((p) =>
-      map.has(p.item.deliveryKey)
+  const first = chunk.find((p) => mapping.accountRejected.has(p.item.deliveryKey));
+  return settleItemizedChunk({
+    account,
+    chunk,
+    accepted: mapping.accepted,
+    rejected: mapping.rejected,
+    accountRejected: mapping.accountRejected,
+    accountFailure:
+      mapping.accountRejected.size > 0
         ? {
-            status: "accepted" as const,
-            ok: true,
-            retryable: false,
-            providerMessageId: map.get(p.item.deliveryKey)!,
-            logId: p.logId,
+            reason: "auth",
+            error: first ? (mapping.rejected.get(first.item.deliveryKey) ?? "Short Brasil 101/505") : "Short Brasil 101/505",
           }
-        : mapping.accountRejected.has(p.item.deliveryKey)
-          ? {
-              // Refunded above; the account was refused, not this number.
-              status: "failed" as const,
-              ok: false,
-              retryable: true,
-              errorKind: "provider_account" as const,
-              error: reasonFor(p),
-              logId: p.logId,
-            }
-          : {
-              status: "rejected" as const,
-              ok: false,
-              retryable: false,
-              error: reasonFor(p),
-              logId: p.logId,
-            },
-    ),
-  };
+        : null,
+    absentReason: "Short Brasil não aceitou esta mensagem no lote",
+    lote: loteId(call.body),
+    sendStartedAt,
+  });
+}
+
+/**
+ * Sends a whole Infobip batch (logs written ahead, credits reserved) in ONE
+ * request. The delivery key is the Infobip messageId. Returns the outcome
+ * per prepared item (same order).
+ */
+async function sendInfobipChunk(account: InfobipAccount, chunk: Prepared[]): Promise<ChunkResult> {
+  const { unknown, wholeChunkFailed } = chunkSettlements(chunk);
+  try {
+    await assertBatchTenantsCanSend(chunk.map((p) => p.item.tenantId));
+  } catch (error) {
+    if (!isSendBlockedError(error)) throw error;
+    // Demo or billing-locked after sendSmsBatch's own guard: final, never retried.
+    return wholeChunkFailed((error as Error).message, false, null);
+  }
+  const sendStartedAt = new Date();
+  const call = await postInfobipSmsBulk(
+    account,
+    chunk.map((p) => ({ to: p.cell, text: p.content, key: p.item.deliveryKey })),
+  );
+  if (call.kind === "misconfigured") return wholeChunkFailed(call.error, true, "misconfigured");
+  await noteOwnedSmsTransport({
+    account,
+    timedOut: call.kind === "transport" && call.timedOut,
+    answered: call.kind === "response",
+    sendStartedAt,
+    error: call.kind === "transport" ? call.error : `HTTP ${call.status}`,
+  });
+  if (call.kind === "transport") {
+    if (call.errorKind === "outcome_unknown") return unknown(call.error, "outcome_unknown");
+    return wholeChunkFailed(`Sem resposta da Infobip: ${call.error}`, true, "not_sent");
+  }
+
+  const sentKeys = new Set(chunk.map((p) => p.item.deliveryKey));
+  const accepted = new Map<string, string>();
+  for (const key of call.accepted) if (sentKeys.has(key)) accepted.set(key, key);
+  const rejected = new Map([...call.rejected].filter(([key]) => sentKeys.has(key)));
+  if (accepted.size === 0 && rejected.size === 0) {
+    // Request-level answer: nothing itemized was processed.
+    if (call.accountReason) {
+      await reportSmsProviderAccountFailure({
+        reason: call.accountReason,
+        error: call.errorSummary,
+        sendStartedAt,
+        key: smsBreakerKey(account.id),
+      });
+      return wholeChunkFailed(
+        call.errorSummary,
+        true,
+        "provider_account",
+        call.accountReason === "no_balance",
+      );
+    }
+    if (call.status === 429) return wholeChunkFailed(call.errorSummary, true, null);
+    if (call.status >= 400 && call.status < 500) {
+      return wholeChunkFailed(call.errorSummary, false, null);
+    }
+    // 5xx or a 2xx we cannot read: Infobip may have accepted it.
+    return unknown(
+      `Resposta da Infobip sem confirmação por item (HTTP ${call.status}); aguardando callback`,
+      "outcome_unknown",
+    );
+  }
+  return settleItemizedChunk({
+    account,
+    chunk,
+    accepted,
+    rejected,
+    // Refused for the account (no credits): every refused item is retryable.
+    accountRejected: call.accountReason ? new Set(rejected.keys()) : new Set(),
+    accountFailure: call.accountReason
+      ? { reason: call.accountReason, error: call.errorSummary }
+      : null,
+    absentReason: "Infobip não aceitou esta mensagem no lote",
+    lote: call.bulkId,
+    sendStartedAt,
+  });
 }
 
 /**
@@ -798,6 +950,7 @@ export async function sendSmsBatch(
           linkTrackingEnabled: item.linkTrackingEnabled,
           linkTrackingOrigin: item.linkTrackingOrigin,
           deliveryKey: item.deliveryKey,
+          ...(item.campaignId ? { campaignId: item.campaignId } : {}),
         });
         const alreadySent = "alreadySent" in r && r.alreadySent === true;
         const errorKind = r.ok ? undefined : (r as { errorKind?: unknown }).errorKind;
@@ -818,8 +971,8 @@ export async function sendSmsBatch(
     );
     return result([], 0);
   }
-  // smsBulkTransport only picks the bulk path for a Short Brasil account.
-  if (account.provider !== "short_brasil") throw new Error("SMS bulk sem conta Short Brasil");
+  const logProvider = logProviderOf(account);
+  const row = (p: Omit<LogRow, "provider">) => logRow(p, logProvider);
 
   // Conta própria (Task 9): the chunks below go out one at a time, so the
   // batch holds one in-flight slot of the account for its whole duration.
@@ -879,12 +1032,18 @@ export async function sendSmsBatch(
       seen.add(item.deliveryKey);
       try {
         const phone = requireBrazilianPhone(item.to);
-        candidates.push({ index, item, phone, cell: toShortBrasilCell(phone) });
+        candidates.push({
+          index,
+          item,
+          phone,
+          // Infobip takes the E.164 digits; Short Brasil its own cell format.
+          cell: account.provider === "infobip" ? phone.replace(/\D/g, "") : toShortBrasilCell(phone),
+        });
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         outcomes[index] = { deliveryKey: item.deliveryKey, status: "failed", ok: false, retryable: false, error: msg };
         failLogs.push(
-          logRow({
+          row({
             id: crypto.randomUUID(),
             to_phone: item.to,
             content: item.content,
@@ -896,6 +1055,7 @@ export async function sendSmsBatch(
             delivery_status: "failed",
             player_id: item.playerId,
             trigger_name: item.triggerName ?? null,
+            campaign_id: item.campaignId ?? null,
             tenant_id: item.tenantId,
           }),
         );
@@ -922,7 +1082,7 @@ export async function sendSmsBatch(
           error: "Destinatario bloqueado por consentimento",
         };
         failLogs.push(
-          logRow({
+          row({
             id: crypto.randomUUID(),
             to_phone: c.phone,
             content: c.item.content,
@@ -934,6 +1094,7 @@ export async function sendSmsBatch(
             delivery_status: "failed",
             player_id: c.item.playerId,
             trigger_name: c.item.triggerName ?? null,
+            campaign_id: c.item.campaignId ?? null,
             tenant_id: tenantId,
           }),
         );
@@ -1006,7 +1167,7 @@ export async function sendSmsBatch(
             error: reservation.error,
           };
           failLogs.push(
-            logRow({
+            row({
               id: logIds[k],
               to_phone: c.phone,
               content,
@@ -1018,6 +1179,7 @@ export async function sendSmsBatch(
               delivery_status: "failed",
               player_id: c.item.playerId,
               trigger_name: c.item.triggerName ?? null,
+              campaign_id: c.item.campaignId ?? null,
               tenant_id: c.item.tenantId,
             }),
           );
@@ -1041,16 +1203,18 @@ export async function sendSmsBatch(
     if (failLogs.length > 0) await insertLogs(failLogs);
 
     phase("credits");
-    // d/e/f. One HTTP call per chunk.
+    // d/e/f. One HTTP call per chunk; Infobip takes the whole batch in one call.
     const lotes: string[] = [];
     let httpCalls = 0;
-    for (let offset = 0; offset < prepared.length; offset += SMS_BULK_CHUNK_SIZE) {
-      const chunk = prepared.slice(offset, offset + SMS_BULK_CHUNK_SIZE);
+    const chunkSize =
+      account.provider === "infobip" ? Math.max(1, prepared.length) : SMS_BULK_CHUNK_SIZE;
+    for (let offset = 0; offset < prepared.length; offset += chunkSize) {
+      const chunk = prepared.slice(offset, offset + chunkSize);
       try {
         // Write-ahead: the key counts as accepted before the request leaves.
         await insertLogs(
           chunk.map((p) =>
-            logRow({
+            row({
               id: p.logId,
               to_phone: p.phone,
               content: p.content,
@@ -1063,10 +1227,12 @@ export async function sendSmsBatch(
               },
               error: null,
               idempotency_key: p.item.deliveryKey,
-              provider_message_id: null,
+              // Infobip echoes our key as messageId: callbacks match from the start.
+              provider_message_id: account.provider === "infobip" ? p.item.deliveryKey : null,
               delivery_status: "submitting",
               player_id: p.item.playerId,
               trigger_name: p.item.triggerName ?? null,
+              campaign_id: p.item.campaignId ?? null,
               tenant_id: p.item.tenantId,
               billed_units: p.billedUnits,
               provider_account_id: account.id,
@@ -1075,7 +1241,13 @@ export async function sendSmsBatch(
         );
       } catch (error) {
         // Nothing sent: release the credits and let the caller retry later.
+        // Rows of a multi-insert write-ahead that did land stop counting as sent.
         const reason = error instanceof Error ? error.message : String(error);
+        await updateLogs(
+          chunk.map((p) => p.logId),
+          { status: "error", delivery_status: "failed", error: reason },
+          true,
+        );
         await runLimited(chunk, CREDIT_CONCURRENCY, async (p) => {
           if (p.billingReferenceId) await refundSmsCredit(p.item.tenantId, p.billingReferenceId, reason);
         });
@@ -1091,7 +1263,10 @@ export async function sendSmsBatch(
         continue;
       }
       httpCalls++;
-      const sent = await sendChunk(account, chunk);
+      const sent =
+        account.provider === "infobip"
+          ? await sendInfobipChunk(account, chunk)
+          : await sendChunk(account, chunk);
       if (sent.lote) lotes.push(sent.lote);
       chunk.forEach((p, k) => {
         outcomes[p.index] = { deliveryKey: p.item.deliveryKey, logId: p.logId, ...sent.outcomes[k] };

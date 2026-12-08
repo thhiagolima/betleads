@@ -931,24 +931,32 @@ async function campaignRecipientHash(tenantId: string, target: CampaignTarget) {
   return target.playerId ? null : externalRecipientHash(tenantId, target.phone);
 }
 
+type CampaignBulkTransport = "short-brasil-bulk" | "infobip-bulk" | null;
+
 /**
- * ENV-10 bulk path for a house: SMS_BULK_ENABLED and the house's SMS account
- * uses the legacy usuario/chave API (the Bearer API keeps the per-recipient
- * path). A house whose own account is unavailable stays on the per-recipient
- * path, where each send fails as misconfigured. `accountId`: the account
- * chosen for the campaign (empty = the house's default).
+ * Bulk path of a house's campaign. An Infobip account always sends the whole
+ * campaign in one request, with no tick quota nor channel budget. Short
+ * Brasil (ENV-10) needs SMS_BULK_ENABLED and the legacy usuario/chave API (the
+ * Bearer API keeps the per-recipient path). A house whose own account is
+ * unavailable stays on the per-recipient path, where each send fails as
+ * misconfigured. `accountId`: the account chosen for the campaign (empty = the
+ * house's default).
  */
-async function campaignUsesBulk(tenantId: string, accountId?: string | null): Promise<boolean> {
-  if (!smsBulkEnabled()) return false;
+async function campaignBulkTransport(
+  tenantId: string,
+  accountId?: string | null,
+): Promise<CampaignBulkTransport> {
   try {
-    return smsBulkTransport(await resolveSmsAccount(tenantId, accountId)) === "short-brasil-bulk";
+    const transport = smsBulkTransport(await resolveSmsAccount(tenantId, accountId));
+    if (transport === "infobip-bulk") return transport;
+    return transport === "short-brasil-bulk" && smsBulkEnabled() ? transport : null;
   } catch (error) {
-    if (error instanceof ProviderAccountUnavailableError) return false;
+    if (error instanceof ProviderAccountUnavailableError) return null;
     throw error;
   }
 }
 
-function campaignDeps(bulk: boolean): CampaignDispatchDeps {
+function campaignDeps(bulk: CampaignBulkTransport): CampaignDispatchDeps {
   return {
     now: () => Date.now(),
     resolveRecipients: (tenantId, inputs) =>
@@ -1055,9 +1063,11 @@ function campaignDeps(bulk: boolean): CampaignDispatchDeps {
     },
     // ENV-10: one Short Brasil bulk request per batch (personalised text and
     // tracked links per recipient). Off unless SMS_BULK_ENABLED=true (QA B1);
-    // the Bearer API keeps the per-recipient path (campaignUsesBulk).
+    // the Bearer API keeps the per-recipient path (campaignBulkTransport).
+    // Infobip: the whole campaign in one request, no throttle.
     ...(bulk
       ? {
+          unthrottled: bulk === "infobip-bulk",
           async sendBatch({ campaign, items }) {
             const house = await loadHouseLinks(campaign.tenant_id);
             const { outcomes } = await sendSmsBatch(
@@ -1074,6 +1084,7 @@ function campaignDeps(bulk: boolean): CampaignDispatchDeps {
                   deliveryKey: it.deliveryKey,
                   playerId: it.target.playerId,
                   triggerName: `campanha:${campaign.name}:${campaign.route}`,
+                  campaignId: campaign.id,
                   linkTrackingEnabled: campaign.track_links !== false,
                   linkTrackingOrigin: {
                     sourceType: "campaign" as const,
@@ -1103,12 +1114,15 @@ function campaignDeps(bulk: boolean): CampaignDispatchDeps {
   };
 }
 
-/** QA I2: reconcile stale bulk write-ahead rows at most every 5 min per process. */
+/**
+ * QA I2: reconcile stale bulk write-ahead rows at most every 5 min per process.
+ * Always on: Infobip campaigns use the bulk write-ahead regardless of the flag.
+ */
 const BULK_RECONCILE_EVERY_MS = 5 * 60_000;
 let lastBulkReconcileAt = 0;
 
 async function maybeReconcileBulkSubmissions() {
-  if (!smsBulkEnabled() || Date.now() - lastBulkReconcileAt < BULK_RECONCILE_EVERY_MS) return;
+  if (Date.now() - lastBulkReconcileAt < BULK_RECONCILE_EVERY_MS) return;
   lastBulkReconcileAt = Date.now();
   try {
     await reconcileStaleSubmittingLogs();
@@ -1163,8 +1177,8 @@ export async function runScheduledSmsCampaigns({ limit = 20 }: { limit?: number 
 
 /**
  * Campanhas processadas ao mesmo tempo numa execução. Em série, uma campanha
- * lenta (ex.: conta Infobip, envio um a um) consumia o prazo de 45 s das
- * outras casas; o ritmo de cada uma continua limitado pelo budget do canal.
+ * lenta consumia o prazo de 45 s das outras casas; o ritmo de cada uma continua
+ * limitado pelo budget do canal (a Infobip, em lote único, não tem budget).
  */
 const SMS_CAMPAIGN_PARALLEL = 4;
 
@@ -1175,7 +1189,7 @@ async function dispatchClaimedSmsCampaigns(campaigns: SmsCampaignRow[], run: Job
   // Breakers per provider account: a campaign stops only when ITS house's
   // account is refused.
   const gates = new SmsAccountGates(`sms-campaign:${crypto.randomUUID()}`);
-  const baseDeps = campaignDeps(false);
+  const baseDeps = campaignDeps(null);
   let totalSent = 0;
   let totalFailed = 0;
   let totalDeduplicated = 0;
@@ -1190,7 +1204,7 @@ async function dispatchClaimedSmsCampaigns(campaigns: SmsCampaignRow[], run: Job
     try {
       // Área do Expert: re-scoped per tick, never the bulk path; null = nothing to send.
       const scoped = c.expert_id
-        ? await expertCampaignDeps(c, campaignDeps(false), {
+        ? await expertCampaignDeps(c, campaignDeps(null), {
             resolveAudienceTargets: (tenantId, criteria, scope) =>
               resolveAudienceTargetsForTenant(
                 supabaseAdmin as unknown as SelectionDb,
@@ -1199,7 +1213,7 @@ async function dispatchClaimedSmsCampaigns(campaigns: SmsCampaignRow[], run: Job
                 scope,
               ),
           })
-        : campaignDeps(await campaignUsesBulk(c.tenant_id, c.provider_account_id));
+        : campaignDeps(await campaignBulkTransport(c.tenant_id, c.provider_account_id));
       if (!scoped) return;
       const deps = {
         ...scoped,
