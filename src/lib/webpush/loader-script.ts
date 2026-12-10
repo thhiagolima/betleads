@@ -65,6 +65,10 @@ export function buildLoaderScript(config: LoaderScriptConfig): string {
               cancelButton: config.prompt.cancelLabel,
             },
             delay: { pageViews: 1, timeDelay: 0 },
+            // The slidedown otherwise shows the icon stored on the OneSignal
+            // app (GET apps/{id}/icon), which can lag behind or differ from
+            // the house's saved icon — the CRM's icon wins whenever set.
+            ...(config.prompt.iconUrl ? { icon: config.prompt.iconUrl } : {}),
           },
         ],
       },

@@ -60,6 +60,20 @@ describe("buildLoaderScript", () => {
     expect(script).not.toContain(" ");
   });
 
+  it("passes the house's icon to the slidedown, and omits it when unset", () => {
+    const base = {
+      token: "tok-123",
+      apiBase: "https://betleads.io",
+      apps: [{ origin: "https://casa-a.example", appId: "app-aaa" }],
+    };
+    const withIcon = buildLoaderScript({
+      ...base,
+      prompt: { ...BASE_PROMPT, iconUrl: "https://casa-a.example/logo.png" },
+    });
+    expect(withIcon).toContain('"icon":"https://casa-a.example/logo.png"');
+    expect(buildLoaderScript({ ...base, prompt: BASE_PROMPT })).not.toContain('"icon":');
+  });
+
   it("never calls OneSignal.login", () => {
     const script = buildLoaderScript({
       token: "tok-123",
