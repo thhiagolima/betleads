@@ -1,5 +1,5 @@
 // Test-only in-memory stand-in for the PostgREST reads the operação tools do
-// (select + eq/in/gte/lte/lt/gt/or with and(...) groups, order, range,
+// (select + eq/in/gte/lte/lt/gt/is/not/or with and(...) groups, order, range,
 // limit, rpc). Records the tenant ids every query was filtered by, so tests
 // can assert that only the houses resolverEscopoOps returned were read.
 type Row = Record<string, unknown>;
@@ -134,6 +134,10 @@ export function createOpsFakeDb() {
         builder
       ),
       is: (col: string, value: null) => (filters.push((r) => (r[col] ?? null) === value), builder),
+      not: (col: string, op: string, value: unknown) => (
+        filters.push((r) => !compare(op, r[col], String(value))),
+        builder
+      ),
       or: (expr: string) => {
         const terms = splitTop(expr).map(parseTerm);
         filters.push((row) => terms.some((t) => t(row)));
