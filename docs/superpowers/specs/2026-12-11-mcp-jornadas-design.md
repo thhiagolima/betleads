@@ -330,9 +330,12 @@ Aplicar no banco **antes** do push para o main, porque o deploy segue o main.
   só as de jornadas ficam fora dele.
 - Os eventos gravados por alterações do MCP têm `origem: "mcp"`.
 
-## 11. Itens para o builder conferir
+## 11. Itens conferidos (2026-12-11, leitura em prod)
 
-1. Se `promote_journey_revision` preserva o status pausado da original (§6.2).
-2. Se alguma migração depois de `20261231100000` redefiniu `save_journey_draft` (§8).
-3. Se `journey_events.journey_id` aceita null, para os eventos de limites de contato (§6.2).
-4. Se o fix `20261231102500` trazido da outra branch é idêntico ao aplicado em prod (§4).
+1. `promote_journey_revision` **não** preserva o status: aplicar revisão passa pelo
+   `setJourneyStatus(active)`, que ativa a original. Regra adotada: `preparar_aplicar_revisao` em
+   jornada pausada é recusado com "Ative a jornada antes de aplicar a revisão."
+2. `save_journey_draft` em prod é a de `20261231100000` (mesmo hash). A migração da F3 parte dela.
+3. `journey_events.journey_id` é NOT NULL: a alteração de limites de contato grava `auditTenant`.
+4. O fix `20261231102500` trazido para a branch (f5836a6e) é idêntico ao de prod (mesmo hash de
+   `promote_journey_revision`) e já está registrado em `schema_migrations`.
