@@ -3,7 +3,7 @@
 // exemplos de perguntas, como funcionam as alterações, o que o Claude vê e os
 // problemas comuns; depois a URL de conexão MCP (uma
 // só para todo o Betleads; o que cada pessoa vê depende do acesso dela, não
-// da URL), as áreas (financeiro e operação) e as instruções para ligar claude.ai, Claude Desktop e Claude Code a
+// da URL), as áreas (financeiro, operação e jornadas) e as instruções para ligar claude.ai, Claude Desktop e Claude Code a
 // ela, mais as conexões ativas e o botão de desconectar cada uma. A tela só
 // aparece no menu para quem tem algum nível de acesso ao MCP concedido pelo
 // super admin (fora desta tela) — mas uma visita direta à URL sempre
@@ -18,7 +18,7 @@ const screen: HelpScreen = {
   route: "/mcp",
   title: "Conectar ao Claude",
   purpose:
-    "A URL de conexão do Betleads para ligar o Claude (claude.ai, Claude Desktop ou Claude Code) via MCP, mais as conexões já feitas e como desconectar cada uma. A URL é uma só para todos; o que o Claude vê depende do acesso de cada pessoa: a área de financeiro (resumo, mês e metas das casas, com escritas confirmadas) e, quando liberada, a área de operação (só leitura: cadastros, FTDs, depósitos, experts, afiliados, campanhas, jornadas e alertas das casas que a pessoa vê, de uma casa, de um grupo ou de todas de uma vez).",
+    "A URL de conexão do Betleads para ligar o Claude (claude.ai, Claude Desktop ou Claude Code) via MCP, mais as conexões já feitas e como desconectar cada uma. A URL é uma só para todos; o que o Claude vê depende do acesso de cada pessoa: a área de financeiro (resumo, mês e metas das casas, com escritas confirmadas) e, quando liberada, a área de operação (só leitura: cadastros, FTDs, depósitos, experts, afiliados, campanhas, jornadas e alertas das casas que a pessoa vê, de uma casa, de um grupo ou de todas de uma vez) e, quando liberada, a área de jornadas (só leitura por enquanto: a configuração de cada jornada, os resultados por etapa, a fila de leads agora, os leads com nome e telefone e as jornadas de um lead).",
   roles: ["admin", "gestor", "member"],
   terms: ["mcp"],
   sections: [
@@ -47,14 +47,15 @@ const screen: HelpScreen = {
       id: "exemplos",
       title: "O que perguntar",
       intro:
-        'Perguntas prontas, separadas pelas áreas liberadas para você: Financeiro, Alterações no financeiro (só com nível Leitura e escrita) e Operação. Clicar numa pergunta copia o texto (toast "Pergunta copiada").',
+        'Perguntas prontas, separadas pelas áreas liberadas para você: Financeiro, Alterações no financeiro (só com nível Leitura e escrita), Operação e Jornadas. Clicar numa pergunta copia o texto (toast "Pergunta copiada").',
       items: [
         {
           anchor: "mcp.exemplos.card",
           label: "O que perguntar",
-          what: 'Exemplos: "Como está o financeiro das minhas casas neste mês?", "Quais experts trouxeram mais depósito em outubro?", "O que o afiliado 4512 trouxe neste mês?", "Tem alguma coisa nas minhas casas que precisa de atenção hoje?".',
+          what: 'Exemplos: "Como está o financeiro das minhas casas neste mês?", "Quais experts trouxeram mais depósito em outubro?", "O que o afiliado 4512 trouxe neste mês?", "Tem alguma coisa nas minhas casas que precisa de atenção hoje?", "Por que a jornada {nome da jornada} parou de converter? Mostre as etapas e os resultados de cada uma nos últimos 7 dias.".',
           when: 'Diga sempre a casa, o grupo ou "todas as minhas casas" e o período (ontem, últimos 7 dias, este mês, um mês pelo nome).',
-          notes: "Nos exemplos de alteração, troque {nome da casa} pelo nome de uma casa sua.",
+          notes:
+            "Nos exemplos, troque {nome da casa} e {nome da jornada} pelo nome de uma casa ou de uma jornada sua.",
         },
       ],
     },
@@ -68,7 +69,7 @@ const screen: HelpScreen = {
           label: "Alterações em duas etapas",
           what: 'O Claude nunca grava direto: primeiro mostra uma prévia com o valor de antes e o de depois; só grava quando você responde algo como "pode confirmar". Dá para alterar lançamento de anúncios e GGR por dia, GGR do mês, outros custos (criar, editar, excluir) e metas diárias.',
           notes:
-            "A prévia vale 10 minutos. A alteração fica registrada com o seu usuário, como no painel. Casas suspensas ou bloqueadas não aceitam alteração. A operação é só leitura.",
+            "A prévia vale 10 minutos. A alteração fica registrada com o seu usuário, como no painel. Casas suspensas ou bloqueadas não aceitam alteração. A operação é só leitura, e as jornadas também, por enquanto.",
         },
       ],
     },
@@ -79,7 +80,7 @@ const screen: HelpScreen = {
         {
           anchor: "mcp.seguranca.card",
           label: "O que o Claude vê",
-          what: "Só as casas e as áreas liberadas para você. Nenhum dado de jogador (nome, telefone, e-mail, CPF): só números somados. Os números são os do painel, mas confira no Betleads antes de uma decisão importante.",
+          what: "Só as casas e as áreas liberadas para você. No financeiro e na operação, nenhum dado de jogador (nome, telefone, e-mail, CPF): só números somados. Na área de jornadas, o Claude vê o nome e o telefone dos leads de cada jornada, para achar onde um lead parou (e-mail e CPF nunca); a linha do cartão muda conforme a área está liberada. As jornadas são só leitura por enquanto: o Claude não altera, pausa nem ativa jornadas. Os números são os do painel, mas confira no Betleads antes de uma decisão importante.",
         },
       ],
     },
@@ -90,7 +91,7 @@ const screen: HelpScreen = {
         {
           anchor: "mcp.problemas.card",
           label: "Problemas comuns",
-          what: 'Perguntas que abrem a resposta ao clicar: não aparece "Adicionar conector personalizado" (em contas Team/Enterprise do Claude só o dono adiciona); "Seu usuário não tem acesso ao MCP" (peça ao super admin); o Claude responde sem usar o Betleads (ligue o conector no botão +); sem acesso a uma casa ou à operação (peça ao super admin); parou de funcionar (após 30 dias sem uso a conexão expira: desconecte e conecte de novo no Claude).',
+          what: 'Perguntas que abrem a resposta ao clicar: não aparece "Adicionar conector personalizado" (em contas Team/Enterprise do Claude só o dono adiciona); "Seu usuário não tem acesso ao MCP" (peça ao super admin); o Claude responde sem usar o Betleads (ligue o conector no botão +); sem acesso a uma casa, à operação ou às jornadas (peça ao super admin); parou de funcionar (após 30 dias sem uso a conexão expira: desconecte e conecte de novo no Claude).',
         },
       ],
     },
@@ -98,7 +99,7 @@ const screen: HelpScreen = {
       id: "conexao",
       title: "URL de conexão",
       intro:
-        'Subtítulo da tela: "Nível de acesso: {Leitura / Leitura e escrita}." — o nível e as áreas (Financeiro e Operação) são concedidos por pessoa pelo super admin, fora desta tela; aqui só se usa o que já foi concedido. A área de operação só pode ser liberada para super admin, admin de casa ou gestor de grupo: o admin vê a operação da casa dele, o gestor do grupo vê as casas do grupo e o super admin vê todas.',
+        'Subtítulo da tela: "Nível de acesso: {Leitura / Leitura e escrita}." — o nível e as áreas (Financeiro, Operação e Jornadas) são concedidos por pessoa pelo super admin, fora desta tela; aqui só se usa o que já foi concedido. As áreas de operação e de jornadas só podem ser liberadas para super admin, admin de casa ou gestor de grupo: o admin vê a casa dele, o gestor do grupo vê as casas do grupo e o super admin vê todas.',
       items: [
         {
           anchor: "mcp.url.card",
@@ -198,7 +199,7 @@ const screen: HelpScreen = {
       {
         anchor: "mcp.seguranca.card",
         title: "O que o Claude vê",
-        body: "Só as suas casas e nenhum dado de jogador. Antes de uma decisão importante, confira no painel.",
+        body: "Só as suas casas. Dado de jogador só na área de jornadas (nome e telefone dos leads). Antes de uma decisão importante, confira no painel.",
         articleSection: "seguranca",
       },
       {
@@ -210,7 +211,7 @@ const screen: HelpScreen = {
       {
         anchor: "mcp.url.card",
         title: "URL de conexão",
-        body: "O endereço que liga o Claude ao Betleads — uma URL só, que entra nos três clientes abaixo. O Claude vê só as casas e as áreas (financeiro, operação) liberadas para você.",
+        body: "O endereço que liga o Claude ao Betleads — uma URL só, que entra nos três clientes abaixo. O Claude vê só as casas e as áreas (financeiro, operação, jornadas) liberadas para você.",
         articleSection: "conexao",
       },
       {

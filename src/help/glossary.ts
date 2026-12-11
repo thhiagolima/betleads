@@ -437,7 +437,7 @@ export const GLOSSARY: GlossaryTerm[] = [
     term: "MCP",
     short:
       'Sigla de "Model Context Protocol": o protocolo que deixa o Claude (claude.ai, Claude Desktop ou Claude Code) ler os dados das casas a que a pessoa tem acesso e, com acesso de escrita, agir sobre o financeiro delas, através da URL mostrada em "Conectar ao Claude" (uma só para todo o Betleads).',
-    long: 'O nível de acesso (leitura, ou leitura e escrita) e as áreas (Financeiro e Operação) são concedidos pelo super admin por pessoa, fora desta tela. A área de operação é só leitura e mostra cadastros, FTDs, depósitos, experts, afiliados, campanhas, jornadas e alertas das casas que a pessoa vê. Sem nenhum nível concedido, "Conectar ao Claude" nem aparece no menu.',
+    long: 'O nível de acesso (leitura, ou leitura e escrita) e as áreas (Financeiro, Operação e Jornadas) são concedidos pelo super admin por pessoa, fora desta tela. A área de operação é só leitura e mostra cadastros, FTDs, depósitos, experts, afiliados, campanhas, jornadas e alertas das casas que a pessoa vê. A área de jornadas (só leitura por enquanto) mostra cada fluxo: configuração, resultados por etapa, fila de leads e os leads com nome e telefone. Sem nenhum nível concedido, "Conectar ao Claude" nem aparece no menu.',
   },
   // --- API de dados ---
   {

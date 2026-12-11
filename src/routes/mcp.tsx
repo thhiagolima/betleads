@@ -8,8 +8,9 @@
 // The top of the page is a step-by-step for non-technical users (copy the
 // URL, add the connector, authorize, ask the first question), with each step
 // ticked from real data (connections, first tool call), example questions per
-// granted area, how write confirmations work, what Claude never sees and the
-// common problems. Help article: src/help/screens/mcp.ts.
+// granted area (financeiro, operação, jornadas), how write confirmations
+// work, what Claude sees (lead name and phone only in the jornadas area) and
+// the common problems. Help article: src/help/screens/mcp.ts.
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -72,6 +73,18 @@ const EXEMPLOS_OPERACAO: Exemplo = {
     "O que o afiliado 4512 trouxe neste mês?",
     "Como foram as campanhas de SMS dos últimos 7 dias?",
     "Tem alguma coisa nas minhas casas que precisa de atenção hoje?",
+  ],
+};
+
+const EXEMPLOS_JORNADAS: Exemplo = {
+  titulo: "Jornadas",
+  perguntas: [
+    "Quais jornadas estão ativas na casa {nome da casa}?",
+    "Por que a jornada {nome da jornada} parou de converter? Mostre as etapas e os resultados de cada uma nos últimos 7 dias.",
+    "Onde estão os leads da jornada {nome da jornada} agora? Tem alguém segurado por falta de saldo?",
+    "Qual SMS da jornada {nome da jornada} tem mais cliques? E qual está sem link?",
+    "Em quais jornadas está o lead com telefone (11) 98765-4321?",
+    "Quanto custaria ativar a jornada {nome da jornada} incluindo a base?",
   ],
 };
 
@@ -171,12 +184,14 @@ function McpPage() {
   const perguntou = data.hasUsedTools;
   const temFinanceiro = data.areas.includes("financeiro");
   const temOperacao = data.areas.includes("operacao");
+  const temJornadas = data.areas.includes("jornadas");
   const podeAlterar = temFinanceiro && data.level === "write";
   const origem = new URL(data.mcpUrl).origin;
   const exemplos = [
     ...(temFinanceiro ? [EXEMPLOS_FINANCEIRO] : []),
     ...(podeAlterar ? [EXEMPLOS_ALTERACOES] : []),
     ...(temOperacao ? [EXEMPLOS_OPERACAO] : []),
+    ...(temJornadas ? [EXEMPLOS_JORNADAS] : []),
   ];
 
   return (
@@ -320,11 +335,25 @@ function McpPage() {
         <CardContent className="text-sm text-muted-foreground">
           <ul className="list-disc space-y-1 pl-5">
             <li>Só as casas e as áreas liberadas para você, nunca as de outras pessoas.</li>
-            <li>
-              Nenhum dado de jogador: nada de nome, telefone, e-mail ou CPF. Só números somados.
-            </li>
+            {temJornadas ? (
+              <li>
+                Na área de jornadas, o Claude vê o nome e o telefone dos leads de cada jornada, para
+                achar onde um lead parou. No financeiro e na operação, nenhum dado de jogador: só
+                números somados. E-mail e CPF nunca aparecem.
+              </li>
+            ) : (
+              <li>
+                Nenhum dado de jogador: nada de nome, telefone, e-mail ou CPF. Só números somados.
+              </li>
+            )}
             {temOperacao ? (
               <li>A parte de operação é só leitura: o Claude não altera nada nela.</li>
+            ) : null}
+            {temJornadas ? (
+              <li>
+                A parte de jornadas é só leitura por enquanto: o Claude não altera, pausa nem ativa
+                jornadas. Para isso, use o editor de jornadas.
+              </li>
             ) : null}
             <li>
               Os números vêm do mesmo lugar do painel, mas o Claude pode se confundir ao explicar.
@@ -354,7 +383,7 @@ function McpPage() {
               a: 'Confira, no botão + do campo de mensagem, se o Betleads está ligado nesta conversa. Você também pode pedir: "use o Betleads para responder".',
             },
             {
-              q: "O Claude diz que não tem acesso a uma casa ou à operação",
+              q: "O Claude diz que não tem acesso a uma casa, à operação ou às jornadas",
               a: "A casa ou a área não está liberada para o seu usuário. Peça ao super admin.",
             },
             {
@@ -475,8 +504,6 @@ function McpPage() {
           ))}
         </CardContent>
       </Card>
-
     </Page>
   );
 }
-
