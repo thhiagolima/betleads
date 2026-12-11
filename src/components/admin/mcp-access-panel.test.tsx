@@ -63,7 +63,10 @@ describe("McpAccessPanel", () => {
     expect(html).toContain("Desconectar");
     expect(html).toContain("Financeiro");
     expect(html).toContain("Operação");
-    expect(html).toContain("Operação: só super admin, admin de casa ou gestor de grupo.");
+    expect(html).toContain("Jornadas");
+    expect(html).toContain(
+      "Operação e Jornadas: só super admin, admin de casa ou gestor de grupo.",
+    );
   });
 
   it("shows an empty message when there are no candidate users", () => {
@@ -123,5 +126,19 @@ describe("area checkboxes", () => {
         "operacao",
       ),
     ).toBe(false);
+  });
+
+  it("Jornadas follows the Operação rule and keeps the canonical order", () => {
+    expect(areaCheckboxDisabled(row, "jornadas")).toBe(false);
+    expect(areaCheckboxDisabled({ ...row, level: "none" }, "jornadas")).toBe(true);
+    expect(areaCheckboxDisabled({ ...row, operacaoElegivel: false }, "jornadas")).toBe(true);
+    expect(
+      areaCheckboxDisabled({ ...row, operacaoElegivel: false, areas: ["jornadas"] }, "jornadas"),
+    ).toBe(false);
+    const calls: unknown[] = [];
+    createAreaToggleHandler({ ...row, areas: ["financeiro", "jornadas"] }, "operacao", (vars) =>
+      calls.push(vars),
+    )(true);
+    expect(calls).toEqual([{ userId: "user-1", areas: ["financeiro", "operacao", "jornadas"] }]);
   });
 });

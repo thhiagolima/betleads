@@ -10,6 +10,9 @@
 // user's areas (Financeiro / Operação) — `adminSetMcpAreas`, audited as
 // `mcp.areas_set`. Operação may only go to a super admin, the admin of some
 // house or the manager of some group (`operacaoElegivel`).
+//
+// MCP de jornadas (spec 2026-12-11 §5.1): the `jornadas` area goes to the same
+// people as operação (`operacaoElegivel` covers both), with its own refusal.
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
@@ -42,6 +45,8 @@ const AREAS_EMPTY = "Escolha pelo menos uma área.";
 const AREAS_NO_LEVEL = "Conceda um nível de acesso antes de escolher as áreas.";
 const OPS_NOT_ELIGIBLE =
   "A área de operação só pode ser liberada para super admin, admin de casa ou gestor de grupo.";
+const JORNADAS_NOT_ELIGIBLE =
+  "A área de jornadas só pode ser liberada para super admin, admin de casa ou gestor de grupo.";
 
 type ConnectionRow = {
   id: string;
@@ -128,7 +133,7 @@ function mcpUrl(): string {
 export type MyMcpStatus = {
   enabled: boolean;
   level: McpLevel;
-  /** Areas granted (financeiro / operacao); drives the example questions on /mcp. */
+  /** Areas granted (financeiro / operacao / jornadas); drives the example questions on /mcp. */
   areas: McpArea[];
   mcpUrl: string;
   connections: ConnectionView[];
@@ -218,7 +223,10 @@ export type McpAccessRow = {
   email: string;
   level: McpLevel;
   areas: McpArea[];
-  /** May receive the operação area: super admin, admin of a house or manager of a group. */
+  /**
+   * May receive the operação and jornadas areas: super admin, admin of a
+   * house or manager of a group.
+   */
   operacaoElegivel: boolean;
   connections: ConnectionView[];
 };
@@ -265,7 +273,7 @@ async function candidateUserIds(): Promise<{ ids: string[]; opsEligible: Set<str
   return { ids: Array.from(new Set([...roleIds, ...viewerIds, ...managerIds])), opsEligible };
 }
 
-/** Whether `userId` may receive the operação area (see candidateUserIds). */
+/** Whether `userId` may receive the operação / jornadas areas (see candidateUserIds). */
 async function isOpsEligible(userId: string): Promise<boolean> {
   if (await isSuperAdminUser(userId)) return true;
   const [roles, managers] = await Promise.all([
@@ -425,8 +433,10 @@ export async function adminSetMcpAreasFor(
 
     const before = await getMcpAccess(data.userId);
     if (before.level === "none") throw new Error(AREAS_NO_LEVEL);
-    if (areas.includes("operacao") && !(await isOpsEligible(data.userId))) {
-      throw new Error(OPS_NOT_ELIGIBLE);
+    // Operação and jornadas share the eligibility rule; operação's message wins when both are asked.
+    const needsOps = areas.includes("operacao") || areas.includes("jornadas");
+    if (needsOps && !(await isOpsEligible(data.userId))) {
+      throw new Error(areas.includes("operacao") ? OPS_NOT_ELIGIBLE : JORNADAS_NOT_ELIGIBLE);
     }
 
     const { error: updateError } = await db()

@@ -8,6 +8,9 @@
 // are off while the user has no level; Operação is off for users who can't
 // receive it (only super admin, admin of a house or group manager), unless
 // it is already on, so it can still be turned off.
+//
+// MCP de jornadas (spec 2026-12-11 §5.1): a third box, Jornadas, with the
+// same rule as Operação (same people may receive it).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Bot } from "lucide-react";
@@ -52,8 +55,11 @@ type SetAreasVars = { userId: string; areas: McpAreaName[] };
 const AREA_LABEL: Record<McpAreaName, string> = {
   financeiro: "Financeiro",
   operacao: "Operação",
+  jornadas: "Jornadas",
 };
-const AREA_ORDER: McpAreaName[] = ["financeiro", "operacao"];
+const AREA_ORDER: McpAreaName[] = ["financeiro", "operacao", "jornadas"];
+/** Areas only super admins, house admins and group managers may receive. */
+const OPS_ELIGIBLE_AREAS: McpAreaName[] = ["operacao", "jornadas"];
 
 function fmtDate(d: string | null) {
   if (!d) return "nunca";
@@ -98,7 +104,9 @@ export function areaCheckboxDisabled(
   area: McpAreaName,
 ): boolean {
   if (row.level === "none") return true;
-  if (area === "operacao" && !row.operacaoElegivel && !row.areas.includes("operacao")) return true;
+  if (OPS_ELIGIBLE_AREAS.includes(area) && !row.operacaoElegivel && !row.areas.includes(area)) {
+    return true;
+  }
   return false;
 }
 
@@ -149,7 +157,7 @@ function McpAccessRowView({
           })}
           {!row.operacaoElegivel && (
             <span className="text-meta text-muted-foreground">
-              Operação: só super admin, admin de casa ou gestor de grupo.
+              Operação e Jornadas: só super admin, admin de casa ou gestor de grupo.
             </span>
           )}
         </div>

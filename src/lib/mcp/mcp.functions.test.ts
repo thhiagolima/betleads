@@ -308,6 +308,31 @@ describe("adminSetMcpAreasFor", () => {
     ]);
   });
 
+  it("refuses jornadas for a user who is only gestor/member, with its own message", async () => {
+    fake.admin.rows("user_roles").push({ user_id: USER_A, role: "gestor", tenant_id: "t1" });
+    await expect(
+      adminSetMcpAreasFor({ userId: SUPER }, { userId: USER_A, areas: ["financeiro", "jornadas"] }),
+    ).rejects.toThrow(
+      "A área de jornadas só pode ser liberada para super admin, admin de casa ou gestor de grupo.",
+    );
+    expect(fake.admin.rows("mcp_access").find((r) => r.user_id === USER_A)?.areas).toEqual([
+      "financeiro",
+    ]);
+  });
+
+  it("turns jornadas on for a house admin, in canonical order", async () => {
+    fake.admin.rows("user_roles").push({ user_id: USER_A, role: "admin", tenant_id: "t1" });
+    await adminSetMcpAreasFor(
+      { userId: SUPER },
+      { userId: USER_A, areas: ["jornadas", "financeiro", "operacao"] },
+    );
+    expect(fake.admin.rows("mcp_access").find((r) => r.user_id === USER_A)?.areas).toEqual([
+      "financeiro",
+      "operacao",
+      "jornadas",
+    ]);
+  });
+
   it("allows operação for a group manager", async () => {
     fake.admin.rows("tenant_group_managers").push({ user_id: USER_A, group_id: "g1" });
     await adminSetMcpAreasFor({ userId: SUPER }, { userId: USER_A, areas: ["operacao"] });

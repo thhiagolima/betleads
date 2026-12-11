@@ -86,6 +86,19 @@ describe("areas", () => {
     );
     expect(() => assertArea({ areas: ["operacao"] }, "operacao")).not.toThrow();
   });
+
+  it("knows the jornadas area (MCP de jornadas §5.1)", () => {
+    expect(parseAreas(["jornadas", "operacao", "financeiro"])).toEqual([
+      "financeiro",
+      "operacao",
+      "jornadas",
+    ]);
+    expect(parseAreas(["jornadas"])).toEqual(["jornadas"]);
+    expect(() => assertArea({ areas: ["operacao"] }, "jornadas")).toThrow(
+      "Seu acesso ao MCP não inclui jornadas.",
+    );
+    expect(() => assertArea({ areas: ["jornadas"] }, "jornadas")).not.toThrow();
+  });
 });
 
 describe("getMcpLevel", () => {

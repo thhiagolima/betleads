@@ -7,13 +7,17 @@
 // the identity also carries `areas` (financeiro / operacao), read from
 // mcp_access on every call like the level, so the super admin turning an
 // area off takes effect on the very next call.
+//
+// MCP de jornadas (docs/superpowers/specs/2026-12-11-mcp-jornadas-design.md
+// §5.1): a third area, `jornadas`, for reading (and later changing) each
+// journey of a house.
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 import { sha256Hex } from "./crypto.server";
 
 export type McpLevel = "none" | "read" | "write";
 
-export const MCP_AREAS = ["financeiro", "operacao"] as const;
+export const MCP_AREAS = ["financeiro", "operacao", "jornadas"] as const;
 export type McpArea = (typeof MCP_AREAS)[number];
 
 export type McpIdentity = {
@@ -24,7 +28,11 @@ export type McpIdentity = {
   areas: McpArea[];
 };
 
-const AREA_LABEL: Record<McpArea, string> = { financeiro: "financeiro", operacao: "operação" };
+const AREA_LABEL: Record<McpArea, string> = {
+  financeiro: "financeiro",
+  operacao: "operação",
+  jornadas: "jornadas",
+};
 
 /**
  * Known areas of a stored `mcp_access.areas`, in canonical order. A missing
