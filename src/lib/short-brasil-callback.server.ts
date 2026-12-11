@@ -286,6 +286,15 @@ async function updateFromPayload(
     if (target && !allowed(filter, target)) return "ignored";
     if (target) {
       await updateLog().eq("id", target.id);
+      // A send that timed out has no provider id yet: this one proves the SMS
+      // left, so it stays charged (refundTimedOutSmsWithoutProviderId).
+      if (providerMessageId) {
+        await supabaseAdmin
+          .from("sms_send_logs")
+          .update({ provider_message_id: providerMessageId })
+          .eq("id", target.id)
+          .is("provider_message_id", null);
+      }
       matched = true;
       if (target.idempotency_key) matchedKeys.add(target.idempotency_key);
     }
