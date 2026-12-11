@@ -22,6 +22,12 @@
 // Claude never even sees what it can't use; each handler still asserts the
 // area. `listar_escopos` is always there. Every call logs its args (secrets
 // redacted, cut at 4 KB) and its scope.
+//
+// MCP de jornadas (docs/superpowers/specs/2026-12-11-mcp-jornadas-design.md
+// §5.1, §6.1, §6.3): a third area. Its read tools
+// (./jornadas/registry.server JORNADAS_TOOLS) are registered only with
+// `jornadas`, read-only, and are NOT passed through assertSemDadosPessoais:
+// lead name and phone are allowed in this area only (decision 5).
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -35,6 +41,7 @@ import { CONFIRM_TOOL, checkRateLimit, logCall, type CallLogScope } from "./call
 import { MAX_DAY_ENTRIES, isMcpEnabled } from "./config.server";
 import { sha256Hex } from "./crypto.server";
 import { notFound, publicBaseUrl } from "./oauth.server";
+import { JORNADAS_TOOLS, type JornadasToolDef } from "./jornadas/registry.server";
 import { OPS_TOOLS, type OpsToolDef } from "./ops/registry.server";
 import { assertSemDadosPessoais } from "./ops/runner.server";
 import { confirmPreview, createPreview } from "./preview.server";
@@ -356,7 +363,7 @@ async function runTool(
 // ─── Server ─────────────────────────────────────────────────────────────────
 
 const INSTRUCTIONS_BASE =
-  "Betleads: CRM de casas de apostas. Comece sempre por listar_escopos: ele diz as áreas liberadas para o usuário (financeiro e/ou operacao) e os ids de casas e grupos que ele pode consultar em cada uma. " +
+  "Betleads: CRM de casas de apostas. Comece sempre por listar_escopos: ele diz as áreas liberadas para o usuário (financeiro, operacao e/ou jornadas) e os ids de casas e grupos que ele pode consultar em cada uma. " +
   "Atualização: cada chamada lê o banco na hora (sem cache), com os mesmos números do painel naquele momento; calculado_em (horário de Brasília) diz quando. Cadastros, FTDs, depósitos, saques e custos de envio entram assim que chegam. Os resultados de CRM (enviados, cliques, conversões) são recalculados a cada 15 minutos, o gasto de anúncios da Meta depende da sincronização com a Meta, os custos recorrentes do mês são lançados todo dia às 00h10 e o GGR depende do que a casa envia ou do lançamento manual. Ao falar de hoje, diga que o dia ainda está em andamento. " +
   "Para um período dia a dia, use resumo_por_dia ou visao_geral_por_dia (uma chamada para até 31 dias), nunca uma chamada por dia. ";
 const INSTRUCTIONS_FINANCE =
@@ -364,11 +371,17 @@ const INSTRUCTIONS_FINANCE =
 const INSTRUCTIONS_OPS =
   "Operação (só leitura): números de cadastros, FTDs, depósitos, experts, afiliados, campanhas, jornadas e alertas por casa, para uma casa, um grupo ou todas as casas que o usuário vê (escopo {tipo: casa|grupo, id} ou {tipo: todas}). Cada resposta traz uma linha por casa, totais_por_moeda e casas_com_erro (casas que falharam; as outras vêm normalmente). Nada de dado individual de jogador. ";
 
+const INSTRUCTIONS_JORNADAS =
+  "Jornadas (só leitura nesta versão): cada fluxo de uma casa, com nome e telefone dos leads quando a ferramenta pede. Comece por listar_jornadas e depois use jornada_detalhe (configuração, métricas e a revisão aberta com as diferenças). Para entender onde os leads estão e qual etapa rende pior: jornada_fila, jornada_etapas_resultados, jornada_leads e lead_jornadas. " +
+  "Jornada ativa ou pausada é alterada por revisão (um rascunho que só vale depois de aplicado); por enquanto o MCP não altera, pausa nem ativa jornadas: para isso o usuário usa o editor de jornadas no painel. O MCP não tira leads de fluxo nem exclui jornadas. " +
+  "Os envios das jornadas saem 24 horas por dia; para mandar só a partir de um horário a jornada usa uma espera ate_horario. A fila é lida na hora; os resultados por etapa vêm da Central de Resultados, recalculada a cada 15 minutos. ";
+
 function instructionsFor(identity: McpIdentity): string {
   return (
     INSTRUCTIONS_BASE +
     (identity.areas.includes("financeiro") ? INSTRUCTIONS_FINANCE : "") +
     (identity.areas.includes("operacao") ? INSTRUCTIONS_OPS : "") +
+    (identity.areas.includes("jornadas") ? INSTRUCTIONS_JORNADAS : "") +
     MONEY_HINT
   );
 }
@@ -543,6 +556,39 @@ function registerOpsTools(server: McpServer, identity: McpIdentity) {
   }
 }
 
+/**
+ * Registers the jornadas read tools (JORNADAS_TOOLS); only called with the
+ * `jornadas` area. No personal-data guard here (spec 2026-12-11 decision 5).
+ */
+function registerJornadasTools(server: McpServer, identity: McpIdentity) {
+  for (const def of JORNADAS_TOOLS as JornadasToolDef[]) {
+    server.registerTool(
+      def.name,
+      {
+        title: def.title,
+        description: def.description,
+        inputSchema: def.inputSchema,
+        annotations: READ,
+      },
+      (args: Record<string, unknown>) => {
+        const scope = scopeOfArgs(args);
+        return runTool(
+          identity,
+          def.name,
+          {
+            tenantId: scope?.tipo === "casa" ? asUuid(scope.id) : null,
+            area: "jornadas",
+            args,
+            scope,
+            countFromResult: true,
+          },
+          () => def.run(identity, args),
+        );
+      },
+    );
+  }
+}
+
 /** The MCP server for one request, bound to the bearer's identity. */
 export function createMcpServer(identity: McpIdentity): McpServer {
   const server = new McpServer(
@@ -555,7 +601,7 @@ export function createMcpServer(identity: McpIdentity): McpServer {
     {
       title: "Listar escopos",
       description:
-        "Áreas liberadas (financeiro, operacao), nível de acesso e os escopos do usuário: no financeiro, casas e grupos (id, nome, se é demo); em operacao, as casas (com moeda, status e grupo) e os grupos (com quantidade de casas) que ele vê. Use os ids nas outras ferramentas.",
+        "Áreas liberadas (financeiro, operacao, jornadas), nível de acesso e os escopos do usuário: no financeiro, casas e grupos (id, nome, se é demo); em operacao e em jornadas, as casas (com moeda, status e grupo) e os grupos (com quantidade de casas) que ele vê. Use os ids nas outras ferramentas.",
       annotations: READ,
     },
     () =>
@@ -566,6 +612,7 @@ export function createMcpServer(identity: McpIdentity): McpServer {
 
   if (identity.areas.includes("financeiro")) registerFinanceTools(server, identity);
   if (identity.areas.includes("operacao")) registerOpsTools(server, identity);
+  if (identity.areas.includes("jornadas")) registerJornadasTools(server, identity);
 
   return server;
 }

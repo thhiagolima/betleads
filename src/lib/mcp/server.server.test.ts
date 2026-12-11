@@ -46,6 +46,17 @@ vi.mock("./ops/registry.server", async () => {
   };
 });
 
+// MCP de jornadas: the real JORNADAS_TOOLS (names, schemas) with a mocked run,
+// to check registration, the area gate and that no personal-data guard runs.
+const jornadasRun = vi.hoisted(() => vi.fn());
+
+vi.mock("./jornadas/registry.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./jornadas/registry.server")>();
+  return {
+    JORNADAS_TOOLS: actual.JORNADAS_TOOLS.map((tool) => ({ ...tool, run: jornadasRun })),
+  };
+});
+
 vi.mock("./access.server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./access.server")>();
   return { ...actual, resolveBearer: vi.fn() };
@@ -122,6 +133,7 @@ beforeEach(() => {
   vi.mocked(createPreview).mockReset();
   vi.mocked(confirmPreview).mockReset();
   ops.run.mockReset();
+  jornadasRun.mockReset();
 });
 
 afterEach(() => {
@@ -722,5 +734,81 @@ describe("areas (MCP do grupo)", () => {
     const result = await client.callTool({ name: "listar_escopos", arguments: {} });
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({ areas: ["operacao"] });
+  });
+});
+
+describe("area jornadas (MCP de jornadas)", () => {
+  const JORNADAS = [
+    "listar_jornadas",
+    "jornada_detalhe",
+    "jornada_etapas_resultados",
+    "jornada_fila",
+    "jornada_leads",
+    "lead_jornadas",
+    "limites_contato",
+    "estimativa_ativacao",
+  ];
+  const J1 = "00000000-0000-4000-8000-00000000b001";
+
+  it("without the area, no jornadas tool is registered", async () => {
+    const client = await connect(identity(ADMIN_A, "write", ["financeiro", "operacao"]));
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    for (const name of JORNADAS) expect(names).not.toContain(name);
+    expect(client.getInstructions() ?? "").not.toContain("listar_jornadas");
+  });
+
+  it("jornadas only: listar_escopos plus the 8 read tools, read-only; instructions don't promise writes", async () => {
+    const client = await connect(identity(ADMIN_A, "write", ["jornadas"]));
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["listar_escopos", ...JORNADAS].sort());
+    for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(true);
+    const instructions = client.getInstructions() ?? "";
+    expect(instructions).toContain("listar_jornadas");
+    expect(instructions).toContain("jornada_detalhe");
+    expect(instructions).toContain("o MCP não altera, pausa nem ativa jornadas");
+    expect(instructions).not.toContain("confirmar_alteracao");
+  });
+
+  it("returns lead name and phone (no personal-data guard) and logs the house", async () => {
+    jornadasRun.mockResolvedValue({
+      casa: { id: HOUSE_A },
+      leads: [{ nome: "Ana", telefone: "+5511987654321" }],
+    });
+    const client = await connect(identity(ADMIN_A, "read", ["jornadas"]));
+    const args = { casa: HOUSE_A, jornada: J1 };
+    const result = await client.callTool({ name: "jornada_leads", arguments: args });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toContain("+5511987654321");
+    expect(jornadasRun.mock.calls[0][1]).toMatchObject(args);
+    expect(callLog().at(-1)).toMatchObject({
+      tool: "jornada_leads",
+      ok: true,
+      tenant_id: HOUSE_A,
+      scope: { tipo: "casa", id: HOUSE_A },
+    });
+  });
+
+  it("the operação guard still blocks player data with both areas", async () => {
+    ops.run.mockResolvedValue({ casas: [{ id: HOUSE_A, jogadores: [{ telefone: "5511" }] }] });
+    const client = await connect(identity(ADMIN_A, "read", ["operacao", "jornadas"]));
+    const result = await client.callTool({
+      name: "visao_teste",
+      arguments: { escopo: { tipo: "todas" } },
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).not.toContain("5511");
+  });
+
+  it("a jornadas tool refuses in its handler when the area is gone", async () => {
+    const id = identity(ADMIN_A, "read", ["jornadas"]);
+    const client = await connect(id);
+    id.areas = ["operacao"];
+    const result = await client.callTool({
+      name: "jornada_detalhe",
+      arguments: { casa: HOUSE_A, jornada: J1 },
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("Seu acesso ao MCP não inclui jornadas.");
+    expect(jornadasRun).not.toHaveBeenCalled();
   });
 });

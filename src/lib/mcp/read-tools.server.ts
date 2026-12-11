@@ -36,27 +36,33 @@ export type ListarEscoposResult = Partial<FinanceScopes> & {
   nivel: "leitura" | "leitura e escrita";
   areas: McpArea[];
   operacao?: EscoposOps;
+  /** Same houses and groups as operação (same gate, spec 2026-12-11 §5.2). */
+  jornadas?: EscoposOps;
 };
 
 /**
  * Scopes the caller may act on, plus their current MCP access level and
  * areas. The finance scopes (superAdmin, houses, groups) come only with the
- * `financeiro` area, and `operacao` (houses and groups for the operação
- * tools, spec 2026-11-17 §5.1) only with the `operacao` area — list-only:
- * every tool re-checks permission itself.
+ * `financeiro` area, `operacao` (houses and groups for the operação
+ * tools, spec 2026-11-17 §5.1) only with the `operacao` area, and `jornadas`
+ * (the same houses and groups: the jornadas tools use the operação gate, spec
+ * 2026-12-11 §5.2) only with the `jornadas` area — list-only: every tool
+ * re-checks permission itself.
  */
 export async function listarEscopos(identity: McpIdentity): Promise<ListarEscoposResult> {
   const hasFinance = identity.areas.includes("financeiro");
   const hasOps = identity.areas.includes("operacao");
-  const [scopes, operacao] = await Promise.all([
+  const hasJornadas = identity.areas.includes("jornadas");
+  const [scopes, opsScopes] = await Promise.all([
     hasFinance ? listFinanceScopesFor(identity.userId) : null,
-    hasOps ? listarEscoposOps(identity.userId) : null,
+    hasOps || hasJornadas ? listarEscoposOps(identity.userId) : null,
   ]);
   return {
     ...(scopes ?? {}),
     nivel: identity.level === "write" ? "leitura e escrita" : "leitura",
     areas: identity.areas,
-    ...(operacao ? { operacao } : {}),
+    ...(hasOps && opsScopes ? { operacao: opsScopes } : {}),
+    ...(hasJornadas && opsScopes ? { jornadas: opsScopes } : {}),
   };
 }
 

@@ -12,6 +12,13 @@ vi.mock("@/integrations/supabase/client.server", async () => {
   return { supabaseAdmin: fake.admin.client };
 });
 
+// listar_escopos' operação/jornadas scopes come from listarEscoposOps (tested
+// in ops/scope.server.test.ts); mocked here to check which areas get them.
+vi.mock("./ops/scope.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ops/scope.server")>();
+  return { ...actual, listarEscoposOps: vi.fn() };
+});
+
 import { serieDiaria } from "@/lib/api/serie-diaria.server";
 import { getFinanceDashboardFor } from "@/lib/finance-dashboard.functions";
 
@@ -23,6 +30,7 @@ import {
   resumoPorDia,
 } from "./read-tools.server";
 import type { McpIdentity } from "./access.server";
+import { listarEscoposOps } from "./ops/scope.server";
 import { createFakeDb } from "../sms-bulk.test-support";
 
 const SUPER = "00000000-0000-4000-8000-0000000000aa";
@@ -473,5 +481,35 @@ describe("listarEscopos", () => {
 
     const write = await listarEscopos(identity(ADMIN_A, "write"));
     expect(write.nivel).toBe("leitura e escrita");
+  });
+
+  it("jornadas gets the operação houses and groups, under its own key", async () => {
+    const escopos = {
+      casas: [
+        {
+          id: HOUSE_A,
+          nome: "Casa A",
+          moeda: "BRL" as const,
+          status: "active",
+          isDemo: false,
+          grupo: null,
+        },
+      ],
+      grupos: [],
+    };
+    vi.mocked(listarEscoposOps).mockResolvedValue(escopos);
+    const only = await listarEscopos({ ...identity(ADMIN_A), areas: ["jornadas"] });
+    expect(only.jornadas).toEqual(escopos);
+    expect(only).not.toHaveProperty("operacao");
+    expect(only).not.toHaveProperty("houses");
+
+    const both = await listarEscopos({ ...identity(ADMIN_A), areas: ["operacao", "jornadas"] });
+    expect(both.operacao).toEqual(escopos);
+    expect(both.jornadas).toEqual(escopos);
+    expect(listarEscoposOps).toHaveBeenCalledTimes(2);
+
+    const finance = await listarEscopos(identity(ADMIN_A));
+    expect(finance).not.toHaveProperty("jornadas");
+    expect(listarEscoposOps).toHaveBeenCalledTimes(2);
   });
 });
