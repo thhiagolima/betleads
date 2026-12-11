@@ -4,7 +4,6 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { resolveOperationalTenantId } from "./tenant-access.server";
-import { getEffectivePrices, getReportUnitPrices } from "./billing/pricing.server";
 import {
   journeyInputSchema,
   journeyStatusSchema,
@@ -19,13 +18,17 @@ import {
   type StepLike,
 } from "./tenant-channels.shared";
 import { activationTriggerConfig, journeyEntryKey } from "./journey-policy";
-import { previewJourneyActivation } from "./journey-activation-preview.server";
+import {
+  deadLeadRule,
+  getJourneyActivationEstimateFor,
+  getJourneyContactLimitsFor,
+  getJourneyFor,
+} from "./journeys/read.server";
 import { conversionFunnelSnapshot } from "./conversion-funnel";
 import { toggleJourneyExpress } from "./journey-express";
 import { assertTenantEmailSender } from "./campaign-refs.server";
 import { maskPhone } from "./campaign-recipients";
 import {
-  DEAD_LEAD_THRESHOLD_DEFAULT,
   DEAD_LEAD_THRESHOLD_MAX,
   DEAD_LEAD_THRESHOLD_MIN,
   maskDeadLeadEmail,
@@ -564,60 +567,9 @@ export const convertLegacyJourney = createServerFn({ method: "POST" })
 export const getJourney = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator((value: unknown) => journeyIdSchema.parse(value))
-  .handler(async ({ data, context }) => {
-    const tenantId = await tenant(context);
-    const { data: journey, error } = await db
-      .from("journeys")
-      .select("*")
-      .eq("id", data.id)
-      .eq("tenant_id", tenantId)
-      .is("deleted_at", null)
-      .maybeSingle();
-    if (error) throw new Error(error.message);
-    if (!journey) throw new Error("Jornada não encontrada");
-    const { data: steps, error: stepsError } = await db
-      .from("journey_steps")
-      .select("*")
-      .eq("journey_id", data.id)
-      .order("position");
-    if (stepsError) throw new Error(stepsError.message);
-    const { data: metricData, error: metricsError } = await db.rpc("journey_metrics", {
-      p_tenant_id: tenantId,
-      p_journey_id: data.id,
-    });
-    if (metricsError) throw new Error(metricsError.message);
-    const aggregate = (metricData ?? {}) as {
-      total?: number;
-      byStatus?: Record<string, number>;
-      exits?: Record<string, number>;
-      positions?: Record<string, number>;
-      recovered?: number;
-      sentByChannel?: Record<string, number>;
-    };
-    const sentByChannel = aggregate.sentByChannel ?? {};
-    const recovered = Number(aggregate.recovered ?? 0);
-    const prices = await getReportUnitPrices(tenantId);
-    // Voice is estimated as 1 block (30s) per call until PG3 ships real
-    // per-call duration billing; voice_30s is the only price book has today.
-    const cost =
-      (sentByChannel.sms ?? 0) * prices.sms +
-      (sentByChannel.email ?? 0) * prices.email +
-      (sentByChannel.voice ?? 0) * prices.voice_30s;
-    return {
-      journey,
-      steps: steps ?? [],
-      metrics: {
-        total: Number(aggregate.total ?? 0),
-        byStatus: aggregate.byStatus ?? {},
-        exits: aggregate.exits ?? {},
-        positions: aggregate.positions ?? {},
-        recovered,
-        sentByChannel,
-        cost,
-        roi: cost > 0 ? recovered / cost : null,
-      },
-    };
-  });
+  .handler(async ({ data, context }) =>
+    getJourneyFor({ tenantId: await tenant(context) }, data.id),
+  );
 
 export const saveJourney = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -1165,34 +1117,9 @@ export const listJourneyOperations = createServerFn({ method: "GET" })
     };
   });
 
-function deadLeadRule(
-  row: { dead_lead_enabled?: boolean | null; dead_lead_threshold?: number | null } | null,
-) {
-  return {
-    deadLeadEnabled: row?.dead_lead_enabled === true,
-    deadLeadThreshold:
-      row?.dead_lead_threshold == null
-        ? DEAD_LEAD_THRESHOLD_DEFAULT
-        : Number(row.dead_lead_threshold),
-  };
-}
-
 export const getJourneyContactLimits = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    const tenantId = await tenant(context);
-    const { data, error } = await db
-      .from("journey_contact_limits")
-      .select("max_messages_24h,max_messages_7d,dead_lead_enabled,dead_lead_threshold")
-      .eq("tenant_id", tenantId)
-      .maybeSingle();
-    if (error) throw new Error("Não foi possível carregar os limites de contato.");
-    return {
-      max24h: data?.max_messages_24h == null ? null : Number(data.max_messages_24h),
-      max7d: data?.max_messages_7d == null ? null : Number(data.max_messages_7d),
-      ...deadLeadRule(data),
-    };
-  });
+  .handler(async ({ context }) => getJourneyContactLimitsFor(await tenant(context)));
 
 export const saveJourneyContactLimits = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -1416,24 +1343,6 @@ export const runDeadLeadBackfill = createServerFn({ method: "POST" })
 export const getJourneyActivationEstimate = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator((value: unknown) => z.object({ id: z.string().uuid() }).parse(value))
-  .handler(async ({ data, context }) => {
-    const tenantId = await tenant(context);
-    let preview: Awaited<ReturnType<typeof previewJourneyActivation>>;
-    try {
-      preview = await previewJourneyActivation(data.id, tenantId);
-    } catch {
-      throw new Error("Não foi possível estimar o impacto da publicação.");
-    }
-    if (!preview) throw new Error("Jornada não encontrada.");
-    const prices = await getEffectivePrices(tenantId);
-    const price = prices.sms.unitPrice;
-    const eligible = preview.eligible;
-    return {
-      supported: preview.supported,
-      eligible,
-      pricePerSms: price,
-      firstSendCost: eligible == null ? null : eligible * price * preview.firstSmsSegments,
-      smsSteps: preview.smsSteps,
-      costPerPlayerPass: price * preview.segmentsPerPass,
-    };
-  });
+  .handler(async ({ data, context }) =>
+    getJourneyActivationEstimateFor(await tenant(context), data.id),
+  );

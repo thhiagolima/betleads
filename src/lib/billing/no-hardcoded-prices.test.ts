@@ -35,6 +35,7 @@ import {
 // getReportUnitPrices/getEffectivePrices (pricing.server.ts) instead.
 const TS_TARGET_FILES = [
   "src/lib/journeys.functions.ts",
+  "src/lib/journeys/read.server.ts",
   "src/lib/dashboard.functions.ts",
   "src/lib/conversion-report.functions.ts",
   "src/lib/sms.functions.ts",
@@ -56,8 +57,8 @@ describe("TS: no hardcoded legacy prices in the price-book call sites", () => {
     }
   }
 
-  it("journeys.functions.ts reads its journey/publication-estimate price from the price book helpers", () => {
-    const source = readTarget("src/lib/journeys.functions.ts");
+  it("journeys/read.server.ts (getJourney/getJourneyActivationEstimate cores) reads its journey/publication-estimate price from the price book helpers", () => {
+    const source = readTarget("src/lib/journeys/read.server.ts");
     expect(source).toContain("getReportUnitPrices");
     expect(source).toContain("getEffectivePrices");
   });

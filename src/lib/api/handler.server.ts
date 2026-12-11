@@ -16,7 +16,11 @@ import { API_TOOLS, toolsFor, type ApiTool } from "./tools.server";
 
 export const API_INVALID_KEY = "Chave de API inválida ou revogada.";
 const INTERNAL_ERROR = "Erro interno.";
-const AREA_LABEL = { financeiro: "financeiro", operacao: "operação" } as const;
+const AREA_LABEL = {
+  financeiro: "financeiro",
+  operacao: "operação",
+  jornadas: "jornadas",
+} as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
