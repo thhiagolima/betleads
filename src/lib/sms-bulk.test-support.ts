@@ -18,7 +18,9 @@ function jsonPath(row: Row, col: string): unknown {
   if (!col.includes("->>")) return row[col];
   const [base, key] = col.split("->>");
   const v = row[base];
-  return v && typeof v === "object" ? (v as Row)[key] : undefined;
+  const value = v && typeof v === "object" ? (v as Row)[key] : undefined;
+  // Postgres `->>` returns text: a JSON true is 'true'.
+  return typeof value === "boolean" || typeof value === "number" ? String(value) : value;
 }
 
 /** SQL LIKE -> RegExp: `%` any run, `_` one char, `\x` the literal x. */

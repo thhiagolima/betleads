@@ -3,7 +3,11 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { channelBudget } from "./rate-limit/channel-budget.server";
 import { sleep } from "./rate-limit/pool";
-import { renderSmsVariables, sendSmsInternal } from "./sms.functions";
+import {
+  refundTimedOutSmsWithoutProviderId,
+  renderSmsVariables,
+  sendSmsInternal,
+} from "./sms.functions";
 import {
   reconcileStaleSubmittingLogs,
   sendSmsBatch,
@@ -1115,7 +1119,8 @@ function campaignDeps(bulk: CampaignBulkTransport): CampaignDispatchDeps {
 }
 
 /**
- * QA I2: reconcile stale bulk write-ahead rows at most every 5 min per process.
+ * QA I2: reconcile stale bulk write-ahead rows at most every 5 min per process,
+ * and refund Short Brasil timeouts that never got the provider's id.
  * Always on: Infobip campaigns use the bulk write-ahead regardless of the flag.
  */
 const BULK_RECONCILE_EVERY_MS = 5 * 60_000;
@@ -1128,6 +1133,13 @@ async function maybeReconcileBulkSubmissions() {
     await reconcileStaleSubmittingLogs();
   } catch (error) {
     console.error("[sms-campaigns] reconciliação de envios em lote falhou", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  try {
+    await refundTimedOutSmsWithoutProviderId();
+  } catch (error) {
+    console.error("[sms-campaigns] estorno de SMS sem id da Short Brasil falhou", {
       error: error instanceof Error ? error.message : String(error),
     });
   }

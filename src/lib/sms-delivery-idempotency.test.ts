@@ -295,6 +295,32 @@ describe("SMS delivery idempotency (ENV-02)", () => {
     expect(result).toMatchObject({ ok: false, status: 0, errorKind: "outcome_unknown" });
   });
 
+  it("a Short Brasil timeout stays charged, is logged as sent and is never resent", async () => {
+    const fetchMock = vi.fn(async () => {
+      throw Object.assign(new TypeError("fetch failed"), {
+        cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await send();
+
+    expect(charged()).toBe(1);
+    expect(state.ledger.map((row) => row.idempotency_key)).toEqual([
+      `sms-reserve:delivery:${KEY}`,
+    ]);
+    expect(state.smsLogs).toHaveLength(1);
+    expect(state.smsLogs[0]).toMatchObject({ status: "sent", error: null });
+    expect(state.smsLogs[0].provider_response).toMatchObject({
+      outcome_unknown: true,
+      credit_reserved: true,
+    });
+
+    const retry = await send();
+    expect(retry).toMatchObject({ ok: true, alreadySent: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(charged()).toBe(1);
+  });
+
   it("B1: a request that never left (ECONNREFUSED) is retried and reported as not_sent", async () => {
     const fetchMock = vi.fn(async () => {
       throw Object.assign(new TypeError("fetch failed"), {

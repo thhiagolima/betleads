@@ -176,6 +176,24 @@ describe("Short Brasil sms-webhook: callback scope", () => {
       expect(link("ld-p").delivery_status).toBe("delivered");
     });
 
+    it("a timed-out send (no provider id yet) gets the id from the callback", async () => {
+      fake.db.rows("sms_send_logs").push({
+        id: "log-t",
+        provider: "short-brasil",
+        status: "sent",
+        provider_message_id: null,
+        idempotency_key: "key-t",
+        provider_account_id: PLATFORM_ACCOUNT,
+        delivery_status: "pending",
+      });
+      const response = await callback(null, { id: "msg-key-t", parceiroId: "key-t" });
+      expect(await response.json()).toMatchObject({ matched: 1 });
+      expect(log("log-t")).toMatchObject({
+        provider_message_id: "msg-key-t",
+        delivery_status: "delivered",
+      });
+    });
+
     it("never touches an owned account's row (by id or by delivery key)", async () => {
       for (const ref of [{ id: "msg-key-a" }, { parceiroId: "key-a" }, { id: "msg-key-b" }]) {
         const response = await callback(null, ref);

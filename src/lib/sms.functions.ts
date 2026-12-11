@@ -798,6 +798,65 @@ export async function refundSmsCredit(tenantId: string, referenceId: string, rea
   });
 }
 
+/**
+ * A Short Brasil timeout stays charged until the provider's id arrives in a
+ * callback (the user's rule, 12-11: charge every SMS that gets a Short Brasil
+ * id, never one that does not). Past this window without an id it is refunded.
+ */
+export const SMS_TIMEOUT_ID_WAIT_HOURS = 24;
+/** Bounded lookback so the scan uses the created_at index (sms_send_logs is large). */
+const SMS_TIMEOUT_LOOKBACK_MS = 7 * 86_400_000;
+
+export async function refundTimedOutSmsWithoutProviderId(
+  opts: { now?: number; limit?: number } = {},
+): Promise<{ refunded: number }> {
+  const now = opts.now ?? Date.now();
+  const cutoff = new Date(now - SMS_TIMEOUT_ID_WAIT_HOURS * 3_600_000);
+  const since = new Date(now - SMS_TIMEOUT_LOOKBACK_MS);
+  const { data: candidates, error: listError } = await (supabaseAdmin as any)
+    .from("sms_send_logs")
+    .select("id")
+    .eq("provider", "short-brasil")
+    .eq("status", "sent")
+    .is("provider_message_id", null)
+    .eq("provider_response->>outcome_unknown", "true")
+    .gte("created_at", since.toISOString())
+    .lt("created_at", cutoff.toISOString())
+    .limit(opts.limit ?? 1000);
+  if (listError) throw new Error(`Falha ao listar SMS sem id da Short Brasil: ${listError.message}`);
+  const ids = ((candidates ?? []) as Array<{ id: string }>).map((row) => row.id);
+  if (ids.length === 0) return { refunded: 0 };
+  // Claimed by the update itself: a callback that fills the id first wins.
+  const { data, error } = await (supabaseAdmin as any)
+    .from("sms_send_logs")
+    .update({
+      status: "error",
+      delivery_status: "failed",
+      billed_units: 0,
+      error: `Sem id da Short Brasil em ${SMS_TIMEOUT_ID_WAIT_HOURS} h após o tempo esgotado; estornado`,
+    })
+    .in("id", ids)
+    .eq("status", "sent")
+    .is("provider_message_id", null)
+    .select("id, tenant_id, provider_response");
+  if (error) throw new Error(`Falha ao estornar SMS sem id da Short Brasil: ${error.message}`);
+  const rows = (data ?? []) as Array<{
+    id: string;
+    tenant_id: string | null;
+    provider_response: { billing_reference_id?: string; credit_reserved?: boolean } | null;
+  }>;
+  for (const row of rows) {
+    const referenceId = row.provider_response?.billing_reference_id;
+    if (!row.tenant_id || !referenceId || row.provider_response?.credit_reserved !== true) continue;
+    await refundSmsCredit(
+      row.tenant_id,
+      referenceId,
+      `Sem id da Short Brasil em ${SMS_TIMEOUT_ID_WAIT_HOURS} h após o tempo esgotado`,
+    );
+  }
+  return { refunded: rows.length };
+}
+
 /** Max refunded attempts of one delivery that still get a deterministic billing reference. */
 export const SMS_BILLING_MAX_GENERATIONS = 20;
 
@@ -1168,7 +1227,12 @@ export async function sendSmsInternal(args: {
         error: errorSummary ?? "Sem resposta do provedor",
       });
     }
-    if (!r.ok && creditReserved && billingTenantId) {
+    // Short Brasil timeout/reset after the request left: the SMS goes out anyway
+    // (12-10: all 509 timed-out sends in the provider's report had a carrier
+    // status). It stays charged and logged as sent; a retry then finds it as
+    // already sent and never resends it.
+    const sentWithoutAnswer = !r.ok && !viaInfobip && r.errorKind === "outcome_unknown";
+    if (!r.ok && !sentWithoutAnswer && creditReserved && billingTenantId) {
       await refundSmsCredit(
         billingTenantId,
         billingReferenceId,
@@ -1182,15 +1246,16 @@ export async function sendSmsInternal(args: {
     const messageLogId = await logSend({
       to: normalized,
       content: preparedContent,
-      status: r.ok ? "sent" : isTemporary ? "pending" : "error",
+      status: r.ok || sentWithoutAnswer ? "sent" : isTemporary ? "pending" : "error",
       provider_response: {
         ...(r.body && typeof r.body === "object" && !Array.isArray(r.body)
           ? (r.body as Record<string, unknown>)
           : { raw: r.body }),
         billing_reference_id: billingReferenceId,
-        credit_reserved: creditReserved && r.ok,
+        credit_reserved: creditReserved && (r.ok || sentWithoutAnswer),
+        ...(sentWithoutAnswer ? { outcome_unknown: true, timeout_error: errorSummary } : {}),
       },
-      error: errorSummary,
+      error: sentWithoutAnswer ? null : errorSummary,
       idempotency_key: r.idempotencyKey,
       provider_message_id: providerMessageId,
       player_id: args.playerId,
@@ -1205,7 +1270,7 @@ export async function sendSmsInternal(args: {
       provider_account_id: r.providerAccountId,
       provider: viaInfobip ? "infobip" : "short-brasil",
     }).catch((logError: unknown) => {
-      if (!r.ok) throw logError;
+      if (!r.ok && !sentWithoutAnswer) throw logError;
       captureServerException(logError, {
         job: "sms_send_log",
         tenantId: billingTenantId ?? args.tenantId ?? undefined,
@@ -1221,7 +1286,7 @@ export async function sendSmsInternal(args: {
       if (dispatchLogError)
         console.error("Failed to link Short.io dispatches to SMS log", dispatchLogError.message);
     }
-    if (r.ok) {
+    if (r.ok || sentWithoutAnswer) {
       await markTrackedDispatchesSent(trackedDispatchIds);
     } else {
       await markTrackedDispatchesFailed(trackedDispatchIds);
