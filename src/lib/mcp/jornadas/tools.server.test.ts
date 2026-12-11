@@ -341,7 +341,7 @@ describe("jornada_detalhe", () => {
       receita_recuperada: 50,
       roi: 5,
     });
-    expect(result.horario_envio).toContain("24 horas");
+    expect(result.horario_envio).toContain("das 08h às 22h");
     expect(result.revisao_aberta).toMatchObject({ id: REV, versao: 4, original: J1 });
     expect(result.revisao_aberta!.diferencas).toEqual([
       { campo: "limite_diario", antes: 500, depois: 300 },

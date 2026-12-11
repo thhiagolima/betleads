@@ -44,9 +44,13 @@ const numMap = (value: unknown): Record<string, number> =>
     ? Object.fromEntries(Object.entries(value as Row).map(([k, v]) => [k, num(v)]))
     : {};
 
-/** Sends go out 24 h a day: the old per-house send window was retired (see help "configuracoes"). */
+/**
+ * Global journey send window (migration 20261231103600_journey_janela_envio):
+ * SMS, e-mail and voice steps only go out 08h–22h Brasília; the night backlog
+ * is spread from 08h. The old per-house window stays retired.
+ */
 export const HORARIO_ENVIO =
-  "Os envios das jornadas saem 24 horas por dia; a casa não tem janela de envio. Para mandar só a partir de um horário, a jornada usa uma etapa de espera com ate_horario (horário de Brasília).";
+  "As etapas de SMS, e-mail e voz das jornadas só saem das 08h às 22h (horário de Brasília), em todas as casas; o que vence de noite fica para a manhã e é distribuído a partir das 08h. Esperas e fim de fluxo andam a qualquer hora. Para mandar só a partir de um horário, a jornada usa uma etapa de espera com ate_horario.";
 
 // ─── listar_jornadas ────────────────────────────────────────────────────────
 

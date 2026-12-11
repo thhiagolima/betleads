@@ -374,7 +374,7 @@ const INSTRUCTIONS_OPS =
 const INSTRUCTIONS_JORNADAS =
   "Jornadas (só leitura nesta versão): cada fluxo de uma casa, com nome e telefone dos leads quando a ferramenta pede. Comece por listar_jornadas e depois use jornada_detalhe (configuração, métricas e a revisão aberta com as diferenças). Para entender onde os leads estão e qual etapa rende pior: jornada_fila, jornada_etapas_resultados, jornada_leads e lead_jornadas. " +
   "Jornada ativa ou pausada é alterada por revisão (um rascunho que só vale depois de aplicado); por enquanto o MCP não altera, pausa nem ativa jornadas: para isso o usuário usa o editor de jornadas no painel. O MCP não tira leads de fluxo nem exclui jornadas. " +
-  "Os envios das jornadas saem 24 horas por dia; para mandar só a partir de um horário a jornada usa uma espera ate_horario. A fila é lida na hora; os resultados por etapa vêm da Central de Resultados, recalculada a cada 15 minutos. ";
+  "SMS, e-mail e voz das jornadas só saem das 08h às 22h (Brasília); o que vence de noite sai a partir das 08h. Para mandar só a partir de um horário a jornada usa uma espera ate_horario. A fila é lida na hora; os resultados por etapa vêm da Central de Resultados, recalculada a cada 15 minutos. ";
 
 function instructionsFor(identity: McpIdentity): string {
   return (
