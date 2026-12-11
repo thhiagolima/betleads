@@ -131,6 +131,14 @@ function AutorizarPage() {
                 : "nenhuma casa no momento"}
             </li>
           ) : null}
+          {info.data.jornadasHouses ? (
+            <li>
+              Jornadas (só ler):{" "}
+              {info.data.jornadasHouses.length
+                ? info.data.jornadasHouses.join(", ")
+                : "nenhuma casa no momento"}
+            </li>
+          ) : null}
         </ul>
         <p className="text-muted-foreground">
           {info.data.level === "write" ? "Nível: leitura e escrita" : "Nível: leitura"}

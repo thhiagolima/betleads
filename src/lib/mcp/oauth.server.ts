@@ -484,6 +484,8 @@ export type McpAuthorizationInfo = {
   scopes: { houses: string[]; groups: string[] };
   /** Houses whose operação the user sees; null without the operacao area. */
   opsHouses: string[] | null;
+  /** Houses whose journeys the user sees (same gate as operação); null without the jornadas area. */
+  jornadasHouses: string[] | null;
 };
 
 /**
@@ -503,8 +505,11 @@ export async function getMcpAuthorizationInfoFor(
   if (level === "none") throw new Error(NO_MCP_ACCESS_MESSAGE);
   const [scopes, ops] = await Promise.all([
     areas.includes("financeiro") ? listFinanceScopesFor(ctx.userId) : null,
-    areas.includes("operacao") ? listarEscoposOps(ctx.userId) : null,
+    areas.includes("operacao") || areas.includes("jornadas")
+      ? listarEscoposOps(ctx.userId)
+      : null,
   ]);
+  const opsNames = ops ? ops.casas.map((c) => c.nome) : null;
   return {
     recipient: redirectRecipientLabel(data.redirectUri),
     clientName: client.client_name || "Claude",
@@ -514,7 +519,8 @@ export async function getMcpAuthorizationInfoFor(
       houses: scopes?.houses.map((h) => h.nome) ?? [],
       groups: scopes?.groups.map((g) => g.nome) ?? [],
     },
-    opsHouses: ops ? ops.casas.map((c) => c.nome) : null,
+    opsHouses: areas.includes("operacao") ? opsNames : null,
+    jornadasHouses: areas.includes("jornadas") ? opsNames : null,
   };
 }
 

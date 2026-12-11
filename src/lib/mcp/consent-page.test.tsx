@@ -65,9 +65,10 @@ describe("consent page", () => {
         recipient: "Claude (claude.ai)",
         clientName: "Banco Oficial — confirme aqui",
         level: "read",
-        areas: ["financeiro", "operacao"],
+        areas: ["financeiro", "operacao", "jornadas"],
         scopes: { houses: ["Casa Um"], groups: [] },
         opsHouses: ["Casa Um", "Casa Dois"],
+        jornadasHouses: ["Casa Um", "Casa Dois"],
       },
     });
     expect(html).toContain(
@@ -75,6 +76,7 @@ describe("consent page", () => {
     );
     expect(html).toContain("Financeiro (só ler): Casa Um");
     expect(html).toContain("Operação (só ler): Casa Um, Casa Dois");
+    expect(html).toContain("Jornadas (só ler): Casa Um, Casa Dois");
     expect(html).toContain(
       "Só clique em Permitir se você acabou de pedir esta conexão no seu Claude.",
     );
