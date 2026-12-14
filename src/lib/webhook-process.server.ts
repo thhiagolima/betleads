@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { axioEvents, normalizeAxioEvent } from "./axio-webhook";
 import { attributeFromLastFirstPartyClick } from "./conversion-attribution.server";
 import { lookupExpertName, type SupabaseLike } from "./expert-lookup.server";
 import { toTenantCurrency } from "./currency";
@@ -42,6 +43,11 @@ export async function processWebhookEvent(
     existingLogId?: string;
     /** crm_model and moeda already read by the route; replay omits them. */
     tenant?: { crm_model: string | null; moeda: string | null };
+    /**
+     * Payload original gravado no log quando o processado é uma versão
+     * normalizada (envelope Axio): o replay precisa do formato da casa.
+     */
+    rawLogPayload?: Record<string, unknown>;
   } = {},
 ): Promise<Response> {
   let logId = options.existingLogId;
@@ -69,7 +75,9 @@ export async function processWebhookEvent(
         .from("webhook_logs")
         .update({
           status,
-          ...(extra ? { payload: { ...payload, _processing: extra } } : {}),
+          ...(extra
+            ? { payload: { ...(options.rawLogPayload ?? payload), _processing: extra } }
+            : {}),
         })
         .eq("id", logId);
     }
@@ -108,6 +116,50 @@ export async function processWebhookEvent(
         .eq("provider_event_id", receiptEventId);
     }
   };
+
+  // Envelope Axio: um ou mais eventos por chamada. Um evento é processado no
+  // próprio log; um lote gera um log por evento, cada um com seu replay.
+  const batch = options.rawLogPayload ? null : axioEvents(payload);
+  if (batch) {
+    if (batch.length === 1) {
+      const normalized = normalizeAxioEvent(batch[0]);
+      if (normalized.kind === "skip") {
+        await markLog("ignorado", {
+          step: "axio_event",
+          reason: normalized.reason,
+          type: normalized.type,
+        });
+        return Response.json({ ok: true, evento, ignored: true, reason: normalized.reason });
+      }
+      return processWebhookEvent(sb, tenantId, normalized.evento, normalized.payload, {
+        ...options,
+        existingLogId: logId,
+        rawLogPayload: payload,
+      });
+    }
+    const results: Array<Record<string, unknown>> = [];
+    for (const event of batch) {
+      const normalized = normalizeAxioEvent(event);
+      if (normalized.kind === "skip") {
+        results.push({ type: normalized.type, ignored: normalized.reason });
+        continue;
+      }
+      const response = await processWebhookEvent(
+        sb,
+        tenantId,
+        normalized.evento,
+        normalized.payload,
+        { tenant: options.tenant },
+      );
+      results.push({ type: normalizeTypeLabel(event.type), status: response.status });
+    }
+    const failed = results.some((r) => typeof r.status === "number" && r.status >= 500);
+    await markLog(failed ? "erro" : "processado", { step: "axio_batch", events: results });
+    return Response.json(
+      { ok: !failed, evento, batch: results.length },
+      { status: failed ? 503 : 200 },
+    );
+  }
 
   try {
     const data = (payload.data ?? payload.player ?? payload.user ?? payload) as Record<
@@ -415,8 +467,7 @@ export async function processWebhookEvent(
     // primeira linha da função.
     if (playerId) {
       const cpfNow = extractCpf(data);
-      const gainedContact =
-        (cpfNow && !current?.cpf) || (telefone && !current?.telefone);
+      const gainedContact = (cpfNow && !current?.cpf) || (telefone && !current?.telefone);
       if (createdNow || gainedContact) {
         const { data: keptId, error: mergeError } = await (sb as any).rpc("merge_recadastro", {
           _tenant: tenantId,
@@ -1223,6 +1274,10 @@ async function deferLogForReplay(
   if (error && isMissingColumnError(error)) {
     await sb.from("webhook_logs").update(base).eq("id", logId);
   }
+}
+
+function normalizeTypeLabel(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
 }
 
 function isMissingColumnError(error: { code?: string; message?: string }) {
