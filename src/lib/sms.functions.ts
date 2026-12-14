@@ -76,7 +76,12 @@ import { expertNamesById } from "./expert-names.server";
 import { captureServerException } from "@/lib/observability/sentry.server";
 import { cancelSmsCampaignRow, resumePausedSmsCampaign } from "./sms-campaign-dispatch.server";
 import { ownProviderSendRefusedMessage } from "./own-provider.shared";
-import { externalListBlockedVariables, externalListVariablesError } from "./campaign-external-list";
+import {
+  externalListBlockedVariables,
+  externalListVariablesError,
+  LIST_NAME_FALLBACK_MAX,
+} from "./campaign-external-list";
+import { buildExternalListTargets, listNamesByPhone } from "./campaign-external-list.server";
 import {
   assertSmsSendChoice,
   channelConfiguredFor,
@@ -144,9 +149,9 @@ export async function assertTestSmsCanSend(
  * Coluna provider_account_id da campanha: só gravada quando a casa escolheu
  * uma conta (null/ausente = padrão da casa, linha igual à de antes).
  */
-export function smsCampaignAccountColumn(
-  providerAccountId: string | null | undefined,
-): { provider_account_id?: string } {
+export function smsCampaignAccountColumn(providerAccountId: string | null | undefined): {
+  provider_account_id?: string;
+} {
   return providerAccountId ? { provider_account_id: providerAccountId } : {};
 }
 
@@ -169,10 +174,20 @@ async function resolveCampaignTargetsForSend(
  * External phone list (leads and players of the house): validates the message
  * and resolves the sendable numbers. Nothing is written to `players`.
  */
-async function resolveExternalListForSend(tenantId: string, phones: string[], content: string) {
-  const blocked = externalListBlockedVariables(content);
-  if (blocked.length > 0) throw new Error(externalListVariablesError(blocked));
-  const resolution = await resolveExternalListRecipients(campaignDb(), tenantId, phones);
+async function resolveExternalListForSend(
+  tenantId: string,
+  phones: string[],
+  content: string,
+  list: ExternalListInput = {},
+) {
+  const blocked = externalListBlockedVariables(content, { allowNames: true });
+  if (blocked.length > 0)
+    throw new Error(externalListVariablesError(blocked, { allowNames: true }));
+  const contacts = list.contacts ?? [];
+  const resolution = await resolveExternalListRecipients(campaignDb(), tenantId, [
+    ...phones,
+    ...contacts.map((c) => c.phone),
+  ]);
   if (resolution.phones.length === 0) {
     const detail = describeUnresolvedCounts(countUnresolvedByReason(resolution.unresolved));
     throw new Error(
@@ -181,12 +196,13 @@ async function resolveExternalListForSend(tenantId: string, phones: string[], co
   }
   return {
     resolution,
-    // A number of a registered player goes tied to that player (attribution).
-    targets: resolution.phones.map((phone) => ({
-      phone,
-      playerId: resolution.players.get(phone) ?? null,
-      external: true,
-    })),
+    // A number of a registered player goes tied to that player (attribution);
+    // with {primeiro_nome}/{nome}, each target carries its name.
+    targets: await buildExternalListTargets(campaignDb(), tenantId, resolution, {
+      content,
+      listNames: listNamesByPhone(contacts),
+      fallback: list.nameFallback,
+    }),
     summary: {
       unresolvedCount: resolution.unresolved.length,
       unresolvedByReason: countUnresolvedByReason(resolution.unresolved),
@@ -196,6 +212,23 @@ async function resolveExternalListForSend(tenantId: string, phones: string[], co
 }
 
 const recipientSourceSchema = z.enum(["players", "external_list"]).optional().default("players");
+
+/** External list read as a table: each number with the name from the file (optional). */
+const listContactsSchema = z
+  .array(
+    z.object({
+      phone: z.string().min(8).max(40),
+      name: z.string().max(120).nullable().optional(),
+    }),
+  )
+  .optional();
+/** Text for {primeiro_nome}/{nome} when a list recipient has no usable name. */
+const listNameFallbackSchema = z.string().max(LIST_NAME_FALLBACK_MAX).optional();
+
+type ExternalListInput = {
+  contacts?: Array<{ phone: string; name?: string | null }>;
+  nameFallback?: string;
+};
 
 function campaignUnresolvedSummary(resolution: RecipientResolution) {
   return {
@@ -219,7 +252,11 @@ async function smsAccountFor(
     return { account: await resolveSmsAccount(tenantId, accountId) };
   } catch (error) {
     if (!(error instanceof ProviderAccountUnavailableError)) throw error;
-    console.error("SMS provider account unavailable", { tenantId, accountId, error: error.message });
+    console.error("SMS provider account unavailable", {
+      tenantId,
+      accountId,
+      error: error.message,
+    });
     return { account: null, error: error.message };
   }
 }
@@ -517,7 +554,13 @@ export async function callShortBrasilSmsBulk(args: {
   }
   const resolved = await smsAccountFor(args.tenantId);
   if (!resolved.account) {
-    return { ok: false, status: 0, body: { error: resolved.error }, idempotencyKey: "", dispatchId: null };
+    return {
+      ok: false,
+      status: 0,
+      body: { error: resolved.error },
+      idempotencyKey: "",
+      dispatchId: null,
+    };
   }
   const account = resolved.account;
   if (account.provider !== "short_brasil") {
@@ -823,7 +866,8 @@ export async function refundTimedOutSmsWithoutProviderId(
     .gte("created_at", since.toISOString())
     .lt("created_at", cutoff.toISOString())
     .limit(opts.limit ?? 1000);
-  if (listError) throw new Error(`Falha ao listar SMS sem id da Short Brasil: ${listError.message}`);
+  if (listError)
+    throw new Error(`Falha ao listar SMS sem id da Short Brasil: ${listError.message}`);
   const ids = ((candidates ?? []) as Array<{ id: string }>).map((row) => row.id);
   if (ids.length === 0) return { refunded: 0 };
   // Claimed by the update itself: a callback that fills the id first wins.
@@ -1372,7 +1416,11 @@ export const sendTestSms = createServerFn({ method: "POST" })
     });
     // Conta própria da casa: a recusa é da conta DELA, então a casa vê o
     // motivo (a tela mostra "Sua conta de…" sem a capa genérica).
-    if (!result.ok && !data.providerAccountId && (await channelUsesOwnAccountFor(tenantId, "sms"))) {
+    if (
+      !result.ok &&
+      !data.providerAccountId &&
+      (await channelUsesOwnAccountFor(tenantId, "sms"))
+    ) {
       return { ...result, error: ownAccountRefusalMessage(result.error) };
     }
     return result;
@@ -1492,6 +1540,9 @@ export const sendBulkSms = createServerFn({ method: "POST" })
         shortDomainId: dbUuid().nullable().optional(),
         /** 'external_list': `phones` is a pasted list (never saved as players; players stay tied). */
         recipientSource: recipientSourceSchema,
+        /** 'external_list' from a file: numbers with their names. */
+        listContacts: listContactsSchema,
+        listNameFallback: listNameFallbackSchema,
         /** Conta escolhida (opção da casa); null/ausente = padrão da casa. */
         providerAccountId: dbUuid().nullable().optional(),
       })
@@ -1525,6 +1576,7 @@ export const sendBulkSms = createServerFn({ method: "POST" })
     const inputTargets: Array<{ phone: string; playerId?: string }> = [
       ...data.recipients,
       ...data.phones.map((p) => ({ phone: p })),
+      ...(data.recipientSource === "external_list" ? (data.listContacts ?? []) : []),
     ];
     if (inputTargets.length === 0) {
       return { total: 0, sent: 0, failed: 0, results: [] };
@@ -1533,7 +1585,10 @@ export const sendBulkSms = createServerFn({ method: "POST" })
     // External list: always queued — the campaign worker sends it with the
     // same cadence, dedupe and billing as any campaign, without a player.
     if (data.recipientSource === "external_list") {
-      const external = await resolveExternalListForSend(tenantId, data.phones, data.content);
+      const external = await resolveExternalListForSend(tenantId, data.phones, data.content, {
+        contacts: data.listContacts,
+        nameFallback: data.listNameFallback,
+      });
       const { data: inserted, error: insErr } = await (context.supabase as any)
         .from("sms_campaigns")
         .insert({
@@ -1712,9 +1767,7 @@ export const sendBulkSms = createServerFn({ method: "POST" })
     // worker (same key).
     const breakerKey = await smsBreakerKeyForTenant(tenantId, data.providerAccountId);
     const breaker =
-      breakerKey === null
-        ? null
-        : await readSmsBreaker({ force: true, key: breakerKey });
+      breakerKey === null ? null : await readSmsBreaker({ force: true, key: breakerKey });
     let providerSuspended: string | null =
       !breaker || breaker.state === "closed" ? null : smsSuspendedMessage(breaker);
     for (let i = 0; i < targets.length; i += concurrency) {
@@ -2498,6 +2551,9 @@ export const ScheduleBulkSchema = z.object({
   shortDomainId: dbUuid().nullable().optional(),
   /** 'external_list': `phones` is a pasted list (never saved as players; players stay tied). */
   recipientSource: recipientSourceSchema,
+  /** 'external_list' from a file: numbers with their names. */
+  listContacts: listContactsSchema,
+  listNameFallback: listNameFallbackSchema,
   /** Conta escolhida (opção da casa); null/ausente = padrão da casa. */
   providerAccountId: dbUuid().nullable().optional(),
 });
@@ -2577,11 +2633,15 @@ export const scheduleBulkSms = createServerFn({ method: "POST" })
       };
     }
 
-    if (data.phones.length + data.recipients.length === 0)
+    const listContacts = data.recipientSource === "external_list" ? (data.listContacts ?? []) : [];
+    if (data.phones.length + data.recipients.length + listContacts.length === 0)
       throw new Error("Sem destinatários válidos");
     const external =
       data.recipientSource === "external_list"
-        ? await resolveExternalListForSend(tenantId, data.phones, data.content)
+        ? await resolveExternalListForSend(tenantId, data.phones, data.content, {
+            contacts: listContacts,
+            nameFallback: data.listNameFallback,
+          })
         : null;
     const resolution = external
       ? null
@@ -2671,7 +2731,9 @@ export const listScheduledSmsCampaigns = createServerFn({ method: "GET" })
       `${baseColumns}, unresolved_count, expert_id, approval_status, provider_account_id`,
     );
     if (error && isMissingColumnError(error))
-      ({ data, error } = await list(`${baseColumns}, unresolved_count, expert_id, approval_status`));
+      ({ data, error } = await list(
+        `${baseColumns}, unresolved_count, expert_id, approval_status`,
+      ));
     if (error && isMissingColumnError(error))
       ({ data, error } = await list(`${baseColumns}, unresolved_count`));
     if (error && isMissingColumnError(error)) ({ data, error } = await list(baseColumns));

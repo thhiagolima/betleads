@@ -73,7 +73,23 @@ export type CampaignTarget = {
    * phone, which with a shared phone could pick another player.
    */
   claimedPlayerId?: string | null;
+  /**
+   * External list whose text uses `{primeiro_nome}`/`{nome}`: the name decided
+   * when the campaign was created (list, cadastro or fallback text). Overrides
+   * the player's own name variables.
+   */
+  firstName?: string;
+  fullName?: string;
 };
+
+/** `{primeiro_nome}`/`{nome}` of a list recipient over its other variables (player or none). */
+export function withListName(
+  t: CampaignTarget,
+  variables: Record<string, string> | null,
+): Record<string, string> | null {
+  if (!t.firstName) return variables;
+  return { ...(variables ?? {}), primeiro_nome: t.firstName, nome: t.fullName ?? t.firstName };
+}
 
 export function isSendableTarget(t: CampaignTarget): boolean {
   return Boolean(t.playerId) || (t.external === true && !t.unresolvedReason);
@@ -93,12 +109,16 @@ export function parseCampaignTargets(raw: unknown): CampaignTarget[] {
     const pid = (r as { playerId?: unknown }).playerId;
     const reason = (r as { unresolvedReason?: unknown }).unresolvedReason;
     const claimed = (r as { claimedPlayerId?: unknown }).claimedPlayerId;
+    const firstName = (r as { firstName?: unknown }).firstName;
+    const fullName = (r as { fullName?: unknown }).fullName;
     out.push({
       phone: (r as { phone: string }).phone,
       playerId: typeof pid === "string" && pid ? pid : null,
       ...((r as { external?: unknown }).external === true ? { external: true } : {}),
       ...(isUnresolvedReason(reason) ? { unresolvedReason: reason } : {}),
       ...(typeof claimed === "string" && claimed ? { claimedPlayerId: claimed } : {}),
+      ...(typeof firstName === "string" && firstName ? { firstName } : {}),
+      ...(typeof fullName === "string" && fullName ? { fullName } : {}),
     });
   }
   return out;
@@ -663,7 +683,8 @@ export async function processSmsCampaignTick(
     const vars = sendPlayerIds.length
       ? await deps.loadPlayerVariables(sendPlayerIds, c.tenant_id)
       : new Map<string, Record<string, string>>();
-    const varsOf = (t: CampaignTarget) => (t.playerId ? (vars.get(t.playerId) ?? null) : null);
+    const varsOf = (t: CampaignTarget) =>
+      withListName(t, t.playerId ? (vars.get(t.playerId) ?? null) : null);
     let outcomes: SendOutcome[];
     let deferredError: string | null = null;
     if (deps.sendBatch && sends.length > 0) {
@@ -725,10 +746,10 @@ export async function processSmsCampaignTick(
         : cut?.ownAccountPaused
           ? ("own_account_paused" as const)
           : cut?.expertInactive
-          ? ("expert_inactive" as const)
-          : cut?.expertCap
-            ? ("expert_cap" as const)
-            : null;
+            ? ("expert_inactive" as const)
+            : cut?.expertCap
+              ? ("expert_cap" as const)
+              : null;
       lastError = expertStop
         ? expertStop === "expert_cap"
           ? SMS_CAMPAIGN_EXPERT_CAP_MESSAGE
@@ -830,9 +851,18 @@ export async function processSmsCampaignTick(
 type ResumeDb = {
   from: (table: string) => {
     update: (patch: Record<string, unknown>) => {
-      eq: (col: string, value: unknown) => {
-        eq: (col: string, value: unknown) => {
-          eq: (col: string, value: unknown) => {
+      eq: (
+        col: string,
+        value: unknown,
+      ) => {
+        eq: (
+          col: string,
+          value: unknown,
+        ) => {
+          eq: (
+            col: string,
+            value: unknown,
+          ) => {
             select: (columns: string) => PromiseLike<{
               data: unknown;
               error: { message: string } | null;

@@ -64,7 +64,7 @@ const screen: HelpScreen = {
           label: "Continuar (rascunho)",
           what: "Reabre o compositor com o rascunho salvo, no ponto em que você parou de editar.",
           notes:
-            "O cartão \"Rascunhos\" só aparece quando existe pelo menos um rascunho. Repete-se em cada rascunho; a âncora marca só o primeiro.",
+            'O cartão "Rascunhos" só aparece quando existe pelo menos um rascunho. Repete-se em cada rascunho; a âncora marca só o primeiro.',
         },
         {
           anchor: "campanhas.hub.rascunho-excluir",
@@ -84,7 +84,7 @@ const screen: HelpScreen = {
         {
           anchor: "campanhas.hub.selo-status",
           label: "Selo de status da campanha",
-          what: "O estado atual da campanha; veja a lista completa de selos em \"Estados\", mais abaixo. Repete-se em cada campanha; a âncora marca só a primeira.",
+          what: 'O estado atual da campanha; veja a lista completa de selos em "Estados", mais abaixo. Repete-se em cada campanha; a âncora marca só a primeira.',
         },
         {
           label: "Canal e linha de detalhes da campanha",
@@ -95,7 +95,7 @@ const screen: HelpScreen = {
           what: 'Os números de cada campanha: quantas mensagens saíram, quantas falharam e quanto do público já foi processado (em %). No Web Push, "Falhas" conta as notificações que o serviço de envio recusou (por exemplo, uma inscrição que deixou de existir).',
         },
         {
-          label: "Selo \"Bloqueada\"",
+          label: 'Selo "Bloqueada"',
           what: 'Aparece ao lado do status quando o último envio de uma campanha de e-mail foi bloqueado — por exemplo porque o remetente escolhido perdeu a verificação do domínio, ou porque o canal E-mail foi desabilitado para a casa ("Canal E-mail desabilitado para a casa."). Passe o mouse (ou veja o rótulo para leitor de tela) para o motivo completo.',
         },
         {
@@ -168,7 +168,7 @@ const screen: HelpScreen = {
           label: "Números da lista (lista de números)",
           what: "Campo de texto para colar números de celular: um por linha, ou separados por vírgula ou ponto e vírgula.",
           notes:
-            "Só aparece quando o público escolhido é a lista de números (SMS ou voz). Os números não são salvos como jogadores. Em SMS, quem já é jogador da casa também recebe, vinculado ao próprio cadastro (menos quem está no grupo de controle de uma jornada); se um lead clicar no link e se cadastrar com o mesmo telefone, o cadastro e os depósitos entram no relatório da campanha. Em voz, a ligação vai para todos os números da lista, menos quem revogou o consentimento para ligações. Nos dois canais, a mensagem ou o roteiro só aceitam links da casa, sem variáveis de jogador. Números inválidos são ignorados e contados; números repetidos recebem uma única vez — os dois avisos aparecem no bloco de avisos quando acontecem.",
+            "Só aparece quando o público escolhido é a lista de números (SMS ou voz). Os números não são salvos como jogadores. Em SMS, quem já é jogador da casa também recebe, vinculado ao próprio cadastro (menos quem está no grupo de controle de uma jornada); se um lead clicar no link e se cadastrar com o mesmo telefone, o cadastro e os depósitos entram no relatório da campanha. Em voz, a ligação vai para todos os números da lista, menos quem revogou o consentimento para ligações. Em SMS, a mensagem aceita links da casa, {primeiro_nome} e {nome}; as outras variáveis de jogador (como {saldo}) não. Em voz, o roteiro só aceita links da casa. Números inválidos são ignorados e contados; números repetidos recebem uma única vez — os dois avisos aparecem no bloco de avisos quando acontecem.",
         },
         {
           label: "E-mails da lista (lista de e-mails)",
@@ -179,7 +179,19 @@ const screen: HelpScreen = {
         {
           anchor: "campanhas.compositor.lista-arquivo",
           label: "Enviar arquivo (CSV, TXT, XLS)",
-          what: "Lê números de celular de um arquivo e soma com o que já estiver colado no campo de texto.",
+          what: "Lê um arquivo com uma coluna de telefone (obrigatória) e, se quiser, uma coluna de nome, e soma com o que já estiver colado no campo de texto.",
+          notes:
+            'Ao escolher o arquivo abre "Conferir colunas": diga qual coluna é o telefone e qual é o nome (ou "A lista não tem nome") e marque se a primeira linha tem os títulos. A janela já vem preenchida pelos títulos (telefone, celular, whatsapp, nome, primeiro nome…) ou pelo conteúdo, mostra as primeiras linhas e quantos números são válidos, têm nome, são inválidos, repetidos ou sem telefone. Só a coluna escolhida é lida como telefone: um número escrito no lugar do nome não vira destinatário. O link "colunas" no nome do arquivo reabre a janela.',
+        },
+        {
+          label: "Baixar modelo",
+          what: "Baixa um CSV de exemplo (telefone;nome) para montar a lista no formato que o CRM lê direto.",
+        },
+        {
+          label: "Se a pessoa não tiver nome, usar",
+          what: 'Texto que entra no lugar de {primeiro_nome} e {nome} quando não há nome para a pessoa. Aparece em SMS com lista de números quando a mensagem usa uma dessas variáveis; vem preenchido com "tudo bem".',
+          notes:
+            "O nome sai nesta ordem: o da lista; se a lista não tiver nome, ou tiver número, CPF, e-mail ou login no lugar, o do cadastro de quem já é jogador da casa; sem nenhum dos dois, este texto. O nome é ajustado para maiúsculas e minúsculas (ABADIA DA COSTA vira Abadia da Costa) e é decidido quando a campanha é criada.",
         },
         {
           label: "Rastreamento automático.",
@@ -268,7 +280,7 @@ const screen: HelpScreen = {
         {
           anchor: "campanhas.compositor.voz-variaveis",
           label: "Variáveis aceitas nos roteiros de voz",
-          what: "Lista de referência das variáveis que um roteiro de voz pode usar. Só aparece com \"Roteiro\" escolhido.",
+          what: 'Lista de referência das variáveis que um roteiro de voz pode usar. Só aparece com "Roteiro" escolhido.',
         },
         {
           anchor: "campanhas.compositor.webpush-titulo",
@@ -316,7 +328,7 @@ const screen: HelpScreen = {
         {
           anchor: "campanhas.compositor.agendamento",
           label: "Data e hora do agendamento",
-          what: "Aparece só com \"Agendar\" escolhido. O horário é sempre o de Brasília, independente do fuso do seu computador.",
+          what: 'Aparece só com "Agendar" escolhido. O horário é sempre o de Brasília, independente do fuso do seu computador.',
           notes:
             'Ligações de voz agendadas ficam preparadas na fila e saem quando o envio automático de voz estiver ativo. No Web Push, "Agora" coloca a campanha na fila e ela começa a sair em instantes; até lá, aparece na lista como "Agendada".',
         },
@@ -325,7 +337,7 @@ const screen: HelpScreen = {
           label: 'Bloco de avisos ("Falta para enviar:" / "Para continuar, corrija:")',
           what: 'Antes de tentar enviar, o título é "Falta para enviar:"; depois de tentar (e ainda faltar algo), vira "Para continuar, corrija:". Lista tudo que falta para o botão de enviar funcionar.',
           notes:
-            'Mensagens possíveis: "Informe o nome da campanha.", "Cole ou envie uma lista com números de celular válidos." (lista de números vazia), "Cole ou envie uma lista com e-mails válidos." (lista de e-mails vazia), "Escolha um público com destinatários elegíveis." (outros públicos), o aviso de variáveis não aceitas na lista de números ("Campanhas para lista de números não aceitam variáveis de jogador (...); use apenas texto e links."), "Escreva ou selecione a mensagem de SMS.", "Selecione um template de e-mail.", "Selecione um roteiro."/"Selecione um áudio da biblioteca.", "Escolha a data e hora do agendamento.", "O agendamento deve ter pelo menos um minuto de antecedência.", "Variáveis não reconhecidas: ...", e, quando nenhum destinatário puder receber, "Nenhum número da lista pode receber: todos foram bloqueados." (lista de números) ou "Nenhum destinatário deste público corresponde a um jogador cadastrado." (outros públicos). No Web Push, as mensagens possíveis são "Informe o nome da campanha.", "Escolha um público com destinatários elegíveis." (nenhuma inscrição no público, ou "Filtros do CRM" sem público escolhido), "O título deve ter entre 1 e 64 caracteres", "A mensagem deve ter entre 1 e 240 caracteres", "O link deve ser uma URL https", "A imagem deve ser uma URL https" e as duas de agendamento — dos problemas de conteúdo (título, mensagem, link, imagem), aparece um de cada vez, na ordem dos campos. Abaixo da lista (sem travar o envio) aparecem os avisos de quem fica de fora: números inválidos ou repetidos da lista, jogadores fora do público por cadastro inválido/sem contato/sem consentimento, e — só em SMS para público normal — a verificação do cadastro de cada destinatário: "Verificando o cadastro dos destinatários…"; se essa verificação falhar, "Não foi possível verificar os cadastros agora; a verificação será refeita no envio." (o envio não é bloqueado — a conferência de quem pode receber é feita de novo na hora de enviar); ou, quando concluída com sucesso, uma linha por motivo ("sem cadastro não receberão", "com telefone inválido não receberão", "sem consentimento para SMS não receberão", "no grupo de controle de uma jornada não receberão", "já são jogadores da casa e não receberão") seguida de "Os demais recebem normalmente." (ou "Nenhum destinatário desta lista pode receber.") e "A lista fica no relatório da campanha, em “Não enviados”."',
+            'Mensagens possíveis: "Informe o nome da campanha.", "Cole ou envie uma lista com números de celular válidos." (lista de números vazia), "Cole ou envie uma lista com e-mails válidos." (lista de e-mails vazia), "Escolha um público com destinatários elegíveis." (outros públicos), o aviso de variáveis não aceitas na lista de números (em SMS, "Campanhas para lista de números aceitam só {primeiro_nome}, {nome} e links (...). Tire essas variáveis do texto."; em voz, "Campanhas para lista de números não aceitam variáveis de jogador (...). Use apenas texto e links."), "Escreva ou selecione a mensagem de SMS.", "Selecione um template de e-mail.", "Selecione um roteiro."/"Selecione um áudio da biblioteca.", "Escolha a data e hora do agendamento.", "O agendamento deve ter pelo menos um minuto de antecedência.", "Variáveis não reconhecidas: ...", e, quando nenhum destinatário puder receber, "Nenhum número da lista pode receber: todos foram bloqueados." (lista de números) ou "Nenhum destinatário deste público corresponde a um jogador cadastrado." (outros públicos). No Web Push, as mensagens possíveis são "Informe o nome da campanha.", "Escolha um público com destinatários elegíveis." (nenhuma inscrição no público, ou "Filtros do CRM" sem público escolhido), "O título deve ter entre 1 e 64 caracteres", "A mensagem deve ter entre 1 e 240 caracteres", "O link deve ser uma URL https", "A imagem deve ser uma URL https" e as duas de agendamento — dos problemas de conteúdo (título, mensagem, link, imagem), aparece um de cada vez, na ordem dos campos. Abaixo da lista (sem travar o envio) aparecem os avisos de quem fica de fora: números inválidos ou repetidos da lista, jogadores fora do público por cadastro inválido/sem contato/sem consentimento, e — só em SMS para público normal — a verificação do cadastro de cada destinatário: "Verificando o cadastro dos destinatários…"; se essa verificação falhar, "Não foi possível verificar os cadastros agora; a verificação será refeita no envio." (o envio não é bloqueado — a conferência de quem pode receber é feita de novo na hora de enviar); ou, quando concluída com sucesso, uma linha por motivo ("sem cadastro não receberão", "com telefone inválido não receberão", "sem consentimento para SMS não receberão", "no grupo de controle de uma jornada não receberão", "já são jogadores da casa e não receberão") seguida de "Os demais recebem normalmente." (ou "Nenhum destinatário desta lista pode receber.") e "A lista fica no relatório da campanha, em “Não enviados”."',
         },
         {
           anchor: "campanhas.compositor.resumo",
@@ -357,7 +369,7 @@ const screen: HelpScreen = {
       id: "teste",
       title: "Envio de teste",
       intro:
-        "Diálogo aberto por \"Envio de teste\". Manda para um único número ou e-mail, sem criar campanha nem exigir que o número pertença a um jogador cadastrado. Respeita consentimento e janela de contato, e fica registrado no histórico do canal.",
+        'Diálogo aberto por "Envio de teste". Manda para um único número ou e-mail, sem criar campanha nem exigir que o número pertença a um jogador cadastrado. Respeita consentimento e janela de contato, e fica registrado no histórico do canal.',
       items: [
         {
           anchor: "campanhas.teste.canal",
@@ -421,7 +433,8 @@ const screen: HelpScreen = {
           anchor: "campanhas.teste.sms-origem",
           label: "Origem da mensagem (teste de SMS)",
           what: 'Escolhe um template de SMS para preencher a Mensagem, ou deixa em "Mensagem manual".',
-          notes: "Alterar o texto depois de escolher o template personaliza só este teste; o template salvo não é modificado.",
+          notes:
+            "Alterar o texto depois de escolher o template personaliza só este teste; o template salvo não é modificado.",
         },
         {
           anchor: "campanhas.teste.sms-criar-template",
@@ -550,8 +563,9 @@ const screen: HelpScreen = {
     {
       id: "remetente-bloqueado",
       title: "Configure e verifique um domínio de e-mail da casa para enviar e-mails.",
-      what: 'Aviso no compositor, na seção Remetente, quando a casa não tem nenhum remetente de e-mail verificado. O botão de enviar fica desabilitado para e-mail até isso ser resolvido.',
-      action: 'Clique em "Configurar", em Configurações → Casa, para cadastrar e verificar um domínio e um remetente.',
+      what: "Aviso no compositor, na seção Remetente, quando a casa não tem nenhum remetente de e-mail verificado. O botão de enviar fica desabilitado para e-mail até isso ser resolvido.",
+      action:
+        'Clique em "Configurar", em Configurações → Casa, para cadastrar e verificar um domínio e um remetente.',
     },
     {
       id: "encurtador-fallback",

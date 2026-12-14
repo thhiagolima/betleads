@@ -353,6 +353,27 @@ export async function resolveExternalListRecipients(
   return { phones, players, unresolved, duplicates };
 }
 
+/** `players.nome` of the given players of the tenant (player id -> name). */
+export async function loadPlayerNames(
+  db: CampaignDb,
+  tenantId: string,
+  playerIds: readonly string[],
+  chunkSize = RESOLUTION_CHUNK_SIZE,
+): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  await forEachChunk(Array.from(new Set(playerIds)), Math.max(1, chunkSize), async (part) => {
+    const { data, error } = await db
+      .from("players")
+      .select("id,nome")
+      .eq("tenant_id", tenantId)
+      .in("id", part);
+    if (error) throw new Error(`Falha ao carregar os nomes dos jogadores: ${error.message}`);
+    for (const p of (data ?? []) as Array<{ id: string; nome: string | null }>)
+      if (p.nome) names.set(p.id, p.nome);
+  });
+  return names;
+}
+
 /** Column/relation not deployed yet (code may ship before the migration). */
 export function isMissingColumnError(error: { code?: string; message?: string } | null) {
   if (!error) return false;

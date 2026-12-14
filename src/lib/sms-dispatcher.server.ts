@@ -731,8 +731,10 @@ async function runSmsFlowBatch({
       // global channel. Checked before isInsufficientFunds() below, which
       // would otherwise also match this same HTTP 402 and pause every
       // tenant. attempts untouched; the lead simply comes back later.
-      lastProviderError =
-        `saldo_insuficiente: ${(r as { error?: string }).error ?? ""}`.slice(0, 800);
+      lastProviderError = `saldo_insuficiente: ${(r as { error?: string }).error ?? ""}`.slice(
+        0,
+        800,
+      );
       await supabaseAdmin
         .from("sms_flow_leads")
         .update({
@@ -824,7 +826,8 @@ async function runSmsFlowBatch({
             .update({ locked_at: null, locked_by: null })
             .eq("id", item.lead.id);
         } else {
-          const backoffMs = isAuthError || insufficient ? 600_000 : status === 429 ? 60_000 : 30_000;
+          const backoffMs =
+            isAuthError || insufficient ? 600_000 : status === 429 ? 60_000 : 30_000;
           await supabaseAdmin
             .from("sms_flow_leads")
             .update({
@@ -995,7 +998,8 @@ function campaignDeps(bulk: CampaignBulkTransport): CampaignDispatchDeps {
       );
     },
     findAcceptedDeliveryKeys: (keys) => findAcceptedDeliveryKeys(campaignDb, keys),
-    findRegisteredPlayers: (tenantId, phones) => findRegisteredPlayers(campaignDb, tenantId, phones),
+    findRegisteredPlayers: (tenantId, phones) =>
+      findRegisteredPlayers(campaignDb, tenantId, phones),
     async loadPlayerVariables(playerIds, tenantId) {
       const house = await loadHouseLinks(tenantId);
       const vars = new Map<string, Record<string, string>>();
@@ -1022,8 +1026,10 @@ function campaignDeps(bulk: CampaignBulkTransport): CampaignDispatchDeps {
         triggerName: `campanha:${campaign.name}:${campaign.route}`,
         // Two campaigns may share a name; the log keeps the one that sent it.
         campaignId: campaign.id,
-        // External numbers have no player: only the house links are available.
-        variables: target.playerId ? variables : houseLinkVariables(house),
+        // External numbers have no player: the house links, plus the list name.
+        variables: target.playerId
+          ? variables
+          : { ...houseLinkVariables(house), ...(variables ?? {}) },
         tenantId: campaign.tenant_id,
         house,
         linkTrackingEnabled: campaign.track_links !== false,
@@ -1082,7 +1088,9 @@ function campaignDeps(bulk: CampaignBulkTransport): CampaignDispatchDeps {
                   to: it.target.phone,
                   content: renderSmsVariables(
                     campaign.content,
-                    it.target.playerId ? it.variables : houseLinkVariables(house),
+                    it.target.playerId
+                      ? it.variables
+                      : { ...houseLinkVariables(house), ...(it.variables ?? {}) },
                     house,
                   ),
                   deliveryKey: it.deliveryKey,

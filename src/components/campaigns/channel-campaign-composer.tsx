@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Bell,
   CheckCircle2,
+  Download,
   Mail,
   MessageSquare,
   Phone,
@@ -113,12 +114,28 @@ import {
   type EmailCampaignRunResult,
 } from "@/lib/email-campaign-messages";
 import {
+  cleanListName,
+  DEFAULT_LIST_NAME_FALLBACK,
   externalListBlockedVariables,
   externalListVariablesError,
+  LIST_NAME_FALLBACK_MAX,
   parseEmailList,
   parsePhoneList,
+  usesListNameVariables,
+  type ParsedPhoneList,
 } from "@/lib/campaign-external-list";
+import {
+  CONTACT_LIST_TEMPLATE_CSV,
+  CONTACT_LIST_TEMPLATE_FILENAME,
+  extractContacts,
+  guessContactColumns,
+  parseContactTable,
+  type ContactColumnMapping,
+  type ContactTable,
+  type ListContact,
+} from "@/lib/contact-list-table";
 import { PHONE_LIST_FILE_ACCEPT, readPhoneListFile } from "@/lib/phone-list-file";
+import { ContactListMappingDialog } from "@/components/campaigns/contact-list-mapping-dialog";
 import { requestConfirmation, requestTextInput } from "@/components/system-dialog-host";
 import {
   campaignSendLabel,
@@ -165,6 +182,47 @@ const channelMeta: Record<Channel, { label: string; icon: typeof MessageSquare }
   webpush: { label: "Web Push", icon: Bell },
 };
 
+type ListFile = { name: string; table: ContactTable; mapping: ContactColumnMapping };
+
+/**
+ * Pasted numbers (no names) + the confirmed file (numbers with names), one
+ * entry per number. A number pasted and also in the file keeps the file's name.
+ */
+function mergeListSources(pasted: ParsedPhoneList, file: ListFile | null) {
+  const fromFile = file ? extractContacts(file.table, file.mapping) : null;
+  const byPhone = new Map<string, ListContact>();
+  let duplicates = pasted.duplicates + (fromFile?.duplicates ?? 0);
+  for (const phone of pasted.phones) byPhone.set(phone, { phone, name: null });
+  for (const contact of fromFile?.contacts ?? []) {
+    const seen = byPhone.get(contact.phone);
+    if (seen) {
+      duplicates++;
+      if (!seen.name && contact.name) byPhone.set(contact.phone, contact);
+    } else byPhone.set(contact.phone, contact);
+  }
+  const contacts = [...byPhone.values()];
+  return {
+    contacts,
+    phones: contacts.map((c) => c.phone),
+    namedCount: contacts.filter((c) => cleanListName(c.name)).length,
+    invalid: [...pasted.invalid, ...(fromFile?.invalid ?? [])],
+    invalidCount: pasted.invalidCount + (fromFile?.invalidCount ?? 0),
+    missingPhone: fromFile?.missingPhone ?? 0,
+    duplicates,
+  };
+}
+
+function downloadContactListTemplate() {
+  const url = URL.createObjectURL(
+    new Blob([CONTACT_LIST_TEMPLATE_CSV], { type: "text/csv;charset=utf-8" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = CONTACT_LIST_TEMPLATE_FILENAME;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 const fieldIds = {
   name: "campaign-name",
   audienceLabel: "campaign-audience-label",
@@ -178,6 +236,7 @@ const fieldIds = {
   voiceSource: "campaign-voice-source",
   schedule: "campaign-schedule",
   validation: "campaign-validation",
+  listNameFallback: "campaign-list-name-fallback",
   cost: "campaign-cost",
   approval: "campaign-approval-notice",
 };
@@ -307,7 +366,10 @@ export function ChannelCampaignComposer({
   // External list: pasted text and the text read from an uploaded file. The
   // numbers are never saved as players nor in the draft.
   const [externalText, setExternalText] = useState("");
-  const [externalFile, setExternalFile] = useState<{ name: string; text: string } | null>(null);
+  // A list file is read as a table; its columns are confirmed in "Conferir colunas".
+  const [externalFile, setExternalFile] = useState<ListFile | null>(null);
+  const [pendingListFile, setPendingListFile] = useState<ListFile | null>(null);
+  const [listNameFallback, setListNameFallback] = useState(DEFAULT_LIST_NAME_FALLBACK);
   const [externalFileLoading, setExternalFileLoading] = useState(false);
   const externalFileRef = useRef<HTMLInputElement>(null);
   // Same for the e-mail list (e-mail channel only).
@@ -515,6 +577,8 @@ export function ChannelCampaignComposer({
     setAudience(null);
     setExternalText("");
     setExternalFile(null);
+    setPendingListFile(null);
+    setListNameFallback(DEFAULT_LIST_NAME_FALLBACK);
     setEmailListText("");
     setEmailListFile(null);
     setSmsTemplateId("");
@@ -669,15 +733,18 @@ export function ChannelCampaignComposer({
   const isEmailList = !isExpert && channel === "email" && audienceId === EXTERNAL_EMAIL_LIST_ID;
   const isListAudience = isPhoneList || isEmailList;
   const externalList = useMemo(
-    () => parsePhoneList(`${externalText}\n${externalFile?.text ?? ""}`),
+    () => mergeListSources(parsePhoneList(externalText), externalFile),
     [externalText, externalFile],
   );
   const emailList = useMemo(
     () => parseEmailList(`${emailListText}\n${emailListFile?.text ?? ""}`),
     [emailListText, emailListFile],
   );
-  // No player behind a listed number: the SMS text and the TTS script (which
-  // the dispatcher would fill with a sample player) may only use house links.
+  // There may be no player behind a listed number: the SMS text may use the
+  // house links and the name ({primeiro_nome}/{nome}: list, cadastro or the
+  // fallback text); the TTS script (which the dispatcher would fill with a
+  // sample player) only the house links.
+  const listAllowsNames = channel === "sms";
   const externalBlockedVariables = isPhoneList
     ? externalListBlockedVariables(
         channel === "sms"
@@ -685,8 +752,10 @@ export function ChannelCampaignComposer({
           : voiceMode === "script"
             ? (activeScript?.content ?? "")
             : "",
+        { allowNames: listAllowsNames },
       )
     : [];
+  const listUsesName = isPhoneList && channel === "sms" && usesListNameVariables(smsContent);
   // E-mail list: player variables just go out empty, so it warns instead of blocking.
   const emailListPlayerVariables = isEmailList
     ? externalListBlockedVariables(
@@ -800,7 +869,9 @@ export function ChannelCampaignComposer({
           : !audience || recipients === 0
             ? "Escolha um público com destinatários elegíveis."
             : null,
-    externalBlockedVariables.length ? externalListVariablesError(externalBlockedVariables) : null,
+    externalBlockedVariables.length
+      ? externalListVariablesError(externalBlockedVariables, { allowNames: listAllowsNames })
+      : null,
     channel === "sms" && !smsContent.trim() ? "Escreva ou selecione a mensagem de SMS." : null,
     smsAccountError,
     channel === "email" && !emailTemplateId ? "Selecione um template de e-mail." : null,
@@ -993,7 +1064,9 @@ export function ChannelCampaignComposer({
         if (recipients === 0)
           throw new Error("Cole ou envie uma lista com números de celular válidos.");
         if (externalBlockedVariables.length)
-          throw new Error(externalListVariablesError(externalBlockedVariables));
+          throw new Error(
+            externalListVariablesError(externalBlockedVariables, { allowNames: listAllowsNames }),
+          );
       } else if (isEmailList) {
         if (recipients === 0) throw new Error("Cole ou envie uma lista com e-mails válidos.");
       } else if (!audience || recipients === 0)
@@ -1069,8 +1142,13 @@ export function ChannelCampaignComposer({
         if (!smsContent.trim()) throw new Error("Escreva ou selecione a mensagem de SMS.");
         if (smsAccountError) throw new Error(smsAccountError);
         const payload = {
-          phones: isPhoneList ? externalList.phones : audience!.eligibleIdentifiers,
+          phones: isPhoneList ? [] : audience!.eligibleIdentifiers,
           recipientSource: isPhoneList ? ("external_list" as const) : ("players" as const),
+          // The list goes with each number's name (from the file); the server
+          // decides the name of each recipient (list, cadastro, fallback text).
+          ...(isPhoneList
+            ? { listContacts: externalList.contacts, listNameFallback: listNameFallback.trim() }
+            : {}),
           content: smsContent,
           campaignName: name,
           route: "iGaming" as const,
@@ -1293,6 +1371,9 @@ export function ChannelCampaignComposer({
     isPhoneList && externalList.duplicates > 0
       ? `${num(externalList.duplicates)} número(s) repetido(s) na lista recebem uma única vez.`
       : null,
+    isPhoneList && externalList.missingPhone > 0
+      ? `${num(externalList.missingPhone)} linha(s) do arquivo sem telefone ficam de fora.`
+      : null,
     isEmailList && emailList.invalidCount > 0
       ? `${num(emailList.invalidCount)} e-mail(s) inválido(s) ignorado(s)${
           emailList.invalid.length ? ` (ex.: ${emailList.invalid.slice(0, 3).join(", ")})` : ""
@@ -1501,9 +1582,12 @@ export function ChannelCampaignComposer({
                             if (!file) return;
                             setExternalFileLoading(true);
                             try {
-                              setExternalFile({
+                              const table = parseContactTable(await readPhoneListFile(file));
+                              if (table.rows.length === 0) throw new Error("O arquivo está vazio.");
+                              setPendingListFile({
                                 name: file.name,
-                                text: await readPhoneListFile(file),
+                                table,
+                                mapping: guessContactColumns(table),
                               });
                             } catch (error) {
                               toast.error(
@@ -1529,9 +1613,29 @@ export function ChannelCampaignComposer({
                             ? "Lendo arquivo…"
                             : "Enviar arquivo (CSV, TXT, XLS)"}
                         </Button>
+                        {channel === "sms" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={downloadContactListTemplate}
+                          >
+                            <Download className="mr-1.5 size-3.5" aria-hidden="true" />
+                            Baixar modelo
+                          </Button>
+                        ) : null}
                         {externalFile ? (
                           <Badge variant="secondary" className="gap-1">
                             {externalFile.name}
+                            {channel === "sms" ? (
+                              <button
+                                type="button"
+                                className="underline underline-offset-2"
+                                onClick={() => setPendingListFile(externalFile)}
+                              >
+                                colunas
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               aria-label="Remover arquivo"
@@ -1542,6 +1646,37 @@ export function ChannelCampaignComposer({
                           </Badge>
                         ) : null}
                       </div>
+                      {channel === "sms" ? (
+                        <p className="text-meta text-muted-foreground">
+                          Arquivo com uma coluna de telefone (obrigatória) e uma de nome (opcional).
+                          Os títulos podem ser outros: ao enviar o arquivo, você confirma qual
+                          coluna é qual.
+                        </p>
+                      ) : null}
+                      {listUsesName ? (
+                        <div className="space-y-1.5">
+                          <Label htmlFor={fieldIds.listNameFallback}>
+                            Se a pessoa não tiver nome, usar
+                          </Label>
+                          <Input
+                            id={fieldIds.listNameFallback}
+                            value={listNameFallback}
+                            maxLength={LIST_NAME_FALLBACK_MAX}
+                            onChange={(event) => setListNameFallback(event.target.value)}
+                            placeholder={DEFAULT_LIST_NAME_FALLBACK}
+                          />
+                          <p className="text-meta text-muted-foreground">
+                            O nome do SMS vem da lista. Sem nome na lista (ou com número, CPF ou
+                            login no lugar do nome), vale o nome do cadastro de quem já é jogador da
+                            casa; sem nenhum dos dois, vai este texto.
+                            {externalList.contacts.length > 0
+                              ? ` ${num(externalList.namedCount)} de ${num(
+                                  externalList.contacts.length,
+                                )} número(s) têm nome na lista.`
+                              : ""}
+                          </p>
+                        </div>
+                      ) : null}
                       {channel === "sms" ? (
                         <p className="text-meta text-muted-foreground">
                           {num(externalList.phones.length)} número(s) válido(s). Os números não são
@@ -2238,6 +2373,21 @@ export function ChannelCampaignComposer({
           </Button>
         </DialogFooter>
       </DialogContent>
+      {pendingListFile ? (
+        <ContactListMappingDialog
+          open
+          fileName={pendingListFile.name}
+          table={pendingListFile.table}
+          initialMapping={pendingListFile.mapping}
+          messageUsesName={listUsesName}
+          nameFallback={listNameFallback.trim() || DEFAULT_LIST_NAME_FALLBACK}
+          onCancel={() => setPendingListFile(null)}
+          onConfirm={(mapping) => {
+            setExternalFile({ ...pendingListFile, mapping });
+            setPendingListFile(null);
+          }}
+        />
+      ) : null}
       <SmsTemplateDialog
         open={smsTemplateDialogOpen}
         onOpenChange={setSmsTemplateDialogOpen}

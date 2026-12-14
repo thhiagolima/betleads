@@ -105,20 +105,108 @@ function isHouseLinkVariable(key: string) {
   return key === "link" || key.startsWith("link_");
 }
 
-/**
- * Variables an external-list message cannot use: anything but the house links.
- * There is no player behind the number, so `{nome}`, `{saldo}`… would go out
- * empty or literal.
- */
-export function externalListBlockedVariables(content: string): string[] {
-  const keys = [...content.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((match) => match[1]);
-  return [...new Set(keys)].filter((key) => !isHouseLinkVariable(key));
+/** Name variables an SMS list fills per recipient (list name, cadastro or the fallback text). */
+export const LIST_NAME_VARIABLES = ["primeiro_nome", "nome"] as const;
+
+/** Text used for `{primeiro_nome}`/`{nome}` when a recipient has no usable name. */
+export const DEFAULT_LIST_NAME_FALLBACK = "tudo bem";
+export const LIST_NAME_FALLBACK_MAX = 30;
+
+function variableKeys(content: string): string[] {
+  return [...new Set([...content.matchAll(/\{\{?([a-zA-Z0-9_]+)\}?\}/g)].map((m) => m[1]))];
 }
 
-export function externalListVariablesError(blocked: readonly string[]): string {
-  return `Campanhas para lista de números não aceitam variáveis de jogador (${blocked
-    .map((key) => `{${key}}`)
-    .join(", ")}). Use apenas texto e links.`;
+/**
+ * Variables an external-list message cannot use. There may be no player behind
+ * the number, so `{saldo}`… would go out empty or literal; only the house links
+ * are always available. With `allowNames` (SMS), `{primeiro_nome}` and `{nome}`
+ * are accepted too: each recipient gets the name from the list, the cadastro
+ * or the fallback text.
+ */
+export function externalListBlockedVariables(
+  content: string,
+  options: { allowNames?: boolean } = {},
+): string[] {
+  return variableKeys(content).filter(
+    (key) =>
+      !isHouseLinkVariable(key) &&
+      !(options.allowNames && (LIST_NAME_VARIABLES as readonly string[]).includes(key)),
+  );
+}
+
+export function externalListVariablesError(
+  blocked: readonly string[],
+  options: { allowNames?: boolean } = {},
+): string {
+  const list = blocked.map((key) => `{${key}}`).join(", ");
+  return options.allowNames
+    ? `Campanhas para lista de números aceitam só {primeiro_nome}, {nome} e links (${list} não). Tire essas variáveis do texto.`
+    : `Campanhas para lista de números não aceitam variáveis de jogador (${list}). Use apenas texto e links.`;
+}
+
+/** True when the message uses `{primeiro_nome}` or `{nome}`. */
+export function usesListNameVariables(content: string): boolean {
+  return variableKeys(content).some((key) =>
+    (LIST_NAME_VARIABLES as readonly string[]).includes(key),
+  );
+}
+
+const NAME_CONNECTORS = new Set(["da", "das", "de", "di", "do", "dos", "du", "e"]);
+const NAME_TOKEN = /^[\p{L}][\p{L}'’-]*$/u;
+const MAX_FIRST_NAME = 20;
+const MAX_FULL_NAME = 60;
+
+function titleCase(token: string, index: number): string {
+  const lower = token.toLocaleLowerCase("pt-BR");
+  if (index > 0 && NAME_CONNECTORS.has(lower)) return lower;
+  return lower
+    .split(/([-'’])/)
+    .map((part) =>
+      /^[-'’]$/.test(part) ? part : part.charAt(0).toLocaleUpperCase("pt-BR") + part.slice(1),
+    )
+    .join("");
+}
+
+/**
+ * A person's name as it goes in the SMS, or null when the value is not a
+ * name. Rejects anything with a digit or "@" (CPF, phone, login like
+ * "3821aidwka", e-mail), a first word that is not letters only or has a single
+ * letter. Fixes the case ("ABADIA DA COSTA" -> "Abadia da Costa").
+ */
+export function cleanListName(
+  raw: string | null | undefined,
+): { first: string; full: string } | null {
+  const text = String(raw ?? "")
+    .normalize("NFC")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text || /[\d@_]/.test(text)) return null;
+  const tokens = text.split(" ");
+  if (!NAME_TOKEN.test(tokens[0]) || tokens[0].length < 2) return null;
+  const words: string[] = [];
+  for (const token of tokens) {
+    if (!NAME_TOKEN.test(token)) break;
+    words.push(titleCase(token, words.length));
+  }
+  const first = words[0];
+  if (first.length > MAX_FIRST_NAME) return null;
+  let full = words.join(" ");
+  if (full.length > MAX_FULL_NAME) full = first;
+  return { first, full };
+}
+
+/**
+ * Name of one list recipient, in the order decided for lists: the list's own
+ * name, then the player's cadastro, then the fallback text.
+ */
+export function resolveListRecipientName(
+  listName: string | null | undefined,
+  playerName: string | null | undefined,
+  fallback: string,
+): { first: string; full: string } {
+  return (
+    cleanListName(listName) ?? cleanListName(playerName) ?? { first: fallback, full: fallback }
+  );
 }
 
 /**

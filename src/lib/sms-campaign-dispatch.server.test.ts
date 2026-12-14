@@ -4,6 +4,7 @@ import { resolveAudienceTargetsForTenant } from "./sms-audience-selection.server
 import { createFakeDb } from "./sms-bulk.test-support";
 import {
   MAX_ZERO_GRANTS,
+  parseCampaignTargets,
   processSmsCampaignTick,
   type CampaignDispatchDeps,
   type CampaignTarget,
@@ -701,7 +702,10 @@ describe("processSmsCampaignTick with the SMS provider breaker (incident 15/10/2
     expect(r.failed).toBe(0);
     expect(r.sent).toBeGreaterThan(0);
     expect(r.sent).toBe(state.sendCalls.length);
-    expect(lastPatch(state.patches)).toMatchObject({ status: "pausada", last_error: "indisponível" });
+    expect(lastPatch(state.patches)).toMatchObject({
+      status: "pausada",
+      last_error: "indisponível",
+    });
   });
 
   it("half-open probe: exactly one recipient is sent, then the tick stops while still open", async () => {
@@ -782,7 +786,10 @@ describe("processSmsCampaignTick with an external phone list", () => {
     Array.from({ length: n }, (_, i) => ({ phone: phone(i + 1), playerId: null, external: true }));
 
   it("sends to every number without resolving it to a player, keyed by phone", async () => {
-    const c = campaign(external(3), { recipient_source: "external_list", content: "Entre: {link}" });
+    const c = campaign(external(3), {
+      recipient_source: "external_list",
+      content: "Entre: {link}",
+    });
     const { state, deps } = world();
     const resolved: unknown[] = [];
     deps.resolveRecipients = async (tenant, inputs) => {
@@ -854,6 +861,49 @@ describe("processSmsCampaignTick with an external phone list", () => {
     ]);
   });
 
+  it("fills {primeiro_nome}/{nome} with the list name, over the player's own variables", async () => {
+    const c = campaign(
+      [
+        { phone: phone(1), playerId: null, external: true, firstName: "Ana", fullName: "Ana Lima" },
+        {
+          phone: phone(2),
+          playerId: pid(2),
+          external: true,
+          firstName: "tudo bem",
+          fullName: "tudo bem",
+        },
+        { phone: phone(3), playerId: null, external: true },
+      ],
+      { recipient_source: "external_list", content: "Oi {primeiro_nome}" },
+    );
+    const { deps } = world();
+    deps.loadPlayerVariables = async (ids) =>
+      new Map(ids.map((id) => [id, { primeiro_nome: "Beto", nome: "Beto Reis", saldo: "R$ 1" }]));
+    const seen: unknown[] = [];
+    const send = deps.send;
+    deps.send = async (args) => {
+      seen.push(args.variables);
+      return send(args);
+    };
+    const r = await processSmsCampaignTick(c, deps, { deadline: 45_000 });
+    expect(r.sent).toBe(3);
+    expect(seen).toEqual([
+      { primeiro_nome: "Ana", nome: "Ana Lima" },
+      { primeiro_nome: "tudo bem", nome: "tudo bem", saldo: "R$ 1" },
+      null,
+    ]);
+  });
+
+  it("keeps the list name when the targets are read back from the campaign row", () => {
+    expect(
+      parseCampaignTargets([
+        { phone: phone(1), playerId: null, external: true, firstName: "Ana", fullName: "Ana Lima" },
+      ]),
+    ).toEqual([
+      { phone: phone(1), playerId: null, external: true, firstName: "Ana", fullName: "Ana Lima" },
+    ]);
+  });
+
   it("fails with a list-specific reason when no number can receive", async () => {
     const c = campaign(
       [{ phone: phone(1), playerId: null, external: true, unresolvedReason: "sem_consentimento" }],
@@ -877,9 +927,13 @@ describe("processSmsCampaignTick with the SMS channel disabled for the house", (
       seen.push(tenantId);
       return false;
     };
-    const r = await processSmsCampaignTick(campaign(players(3), { sent_cursor: 1, sent_count: 1 }), deps, {
-      deadline: 45_000,
-    });
+    const r = await processSmsCampaignTick(
+      campaign(players(3), { sent_cursor: 1, sent_count: 1 }),
+      deps,
+      {
+        deadline: 45_000,
+      },
+    );
     expect(seen).toEqual(["00000000-0000-4000-8000-000000000001"]);
     expect(state.sendCalls).toEqual([]);
     expect(r).toMatchObject({ status: "cancelada", stopReason: "channel_disabled", sent: 0 });
@@ -900,7 +954,12 @@ describe("processSmsCampaignTick with the SMS channel disabled for the house", (
     let calls = 0;
     deps.send = async (args) => {
       calls++;
-      if (calls >= 2) return { ok: false, channelDisabled: true, error: "O canal SMS está desabilitado para esta casa." };
+      if (calls >= 2)
+        return {
+          ok: false,
+          channelDisabled: true,
+          error: "O canal SMS está desabilitado para esta casa.",
+        };
       return send(args);
     };
     deps.loadPlayerVariables = async () => new Map();
@@ -908,7 +967,12 @@ describe("processSmsCampaignTick with the SMS channel disabled for the house", (
       deadline: 45_000,
       tickSeconds: 180,
     });
-    expect(r).toMatchObject({ status: "cancelada", stopReason: "channel_disabled", sent: 1, failed: 0 });
+    expect(r).toMatchObject({
+      status: "cancelada",
+      stopReason: "channel_disabled",
+      sent: 1,
+      failed: 0,
+    });
     expect(lastPatch(state.patches)).toMatchObject({
       status: "cancelada",
       last_error: "Canal SMS desabilitado para a casa.",
