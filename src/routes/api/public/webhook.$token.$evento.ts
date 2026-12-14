@@ -64,7 +64,7 @@ export const Route = createFileRoute("/api/public/webhook/$token/$evento")({
 
         const { data: tenantRow, error: tenantLookupError } = await sb
           .from("tenants")
-          .select("id,webhook_secret,webhook_hmac_enforced,is_demo,crm_model,moeda")
+          .select("id,webhook_secret,webhook_hmac_enforced,is_demo,crm_model,moeda,axio_tenant_id")
           .eq("webhook_token", token)
           .maybeSingle();
         // Do not report an infrastructure/credential failure as an invalid token.
@@ -110,6 +110,7 @@ export const Route = createFileRoute("/api/public/webhook/$token/$evento")({
           tenant: {
             crm_model: (tenantRow.crm_model as string | null) ?? null,
             moeda: (tenantRow.moeda as string | null) ?? null,
+            axio_tenant_id: (tenantRow.axio_tenant_id as string | null) ?? null,
           },
         });
         if (response.ok) {

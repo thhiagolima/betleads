@@ -177,4 +177,29 @@ describe("envelope Axio `{ events: [...] }` (Sorte Alta)", () => {
         .map((c) => c.args.p_external_id),
     ).toEqual([PAYMENT, "pay-2"]);
   });
+
+  it("ignora eventos de outro tenant Axio (painel de outra casa apontando para esta URL)", async () => {
+    const { sb, ops, rpcCalls } = setup();
+    const tenant = { crm_model: null, moeda: null, axio_tenant_id: "01a271a6-outra-casa" };
+    const res = await processWebhookEvent(
+      sb,
+      TENANT,
+      "deposito-aprovado",
+      { events: [credited()] },
+      { tenant },
+    );
+    expect(await res.json()).toMatchObject({ ok: true, ignored: true, reason: "outra_casa" });
+    expect(ops.some((o) => o.table === "players")).toBe(false);
+    expect(rpcCalls.some((c) => c.name === "record_financial_webhook_event")).toBe(false);
+
+    const own = { ...tenant, axio_tenant_id: AXIO_TENANT };
+    const ok = await processWebhookEvent(
+      sb,
+      TENANT,
+      "deposito-aprovado",
+      { events: [credited()] },
+      { tenant: own },
+    );
+    expect(await ok.json()).toMatchObject({ ok: true, evento: "deposito-aprovado" });
+  });
 });

@@ -42,7 +42,7 @@ export async function processWebhookEvent(
   options: {
     existingLogId?: string;
     /** crm_model and moeda already read by the route; replay omits them. */
-    tenant?: { crm_model: string | null; moeda: string | null };
+    tenant?: { crm_model: string | null; moeda: string | null; axio_tenant_id?: string | null };
     /**
      * Payload original gravado no log quando o processado é uma versão
      * normalizada (envelope Axio): o replay precisa do formato da casa.
@@ -119,7 +119,28 @@ export async function processWebhookEvent(
 
   // Envelope Axio: um ou mais eventos por chamada. Um evento é processado no
   // próprio log; um lote gera um log por evento, cada um com seu replay.
-  const batch = options.rawLogPayload ? null : axioEvents(payload);
+  let batch = options.rawLogPayload ? null : axioEvents(payload);
+  if (batch) {
+    // Só os eventos do tenant Axio desta casa: o painel de outra casa pode
+    // estar apontando para estas URLs.
+    const expectedAxioTenant =
+      options.tenant?.axio_tenant_id !== undefined
+        ? options.tenant.axio_tenant_id
+        : (((await sb.from("tenants").select("axio_tenant_id").eq("id", tenantId).maybeSingle())
+            .data?.axio_tenant_id as string | null | undefined) ?? null);
+    const foreign = expectedAxioTenant
+      ? batch.filter((event) => event.tenant_id !== expectedAxioTenant)
+      : [];
+    if (foreign.length === batch.length && foreign.length > 0) {
+      await markLog("ignorado", {
+        step: "axio_event",
+        reason: "outra_casa",
+        axio_tenant_id: foreign[0].tenant_id ?? null,
+      });
+      return Response.json({ ok: true, evento, ignored: true, reason: "outra_casa" });
+    }
+    if (foreign.length) batch = batch.filter((event) => !foreign.includes(event));
+  }
   if (batch) {
     if (batch.length === 1) {
       const normalized = normalizeAxioEvent(batch[0]);
