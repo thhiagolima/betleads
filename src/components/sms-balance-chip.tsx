@@ -8,13 +8,17 @@ import { cn } from "@/lib/utils";
 
 /** Texto, cor e explicação do saldo no header (função pura para teste). */
 export function balanceChip(status: BalanceStatus): {
+  /** "Saldo Infobip" / "Saldo Short Brasil": o nome da rota de SMS ativa. */
+  label: string;
   text: string;
   tone: "ok" | "low" | "empty" | "unknown";
   title: string;
 } {
   const route = status.providerLabel ?? "Short Brasil";
+  const label = `Saldo ${route}`;
   if (status.level === "unknown" || (status.balance == null && status.amount == null)) {
     return {
+      label,
       text: "sem leitura",
       tone: "unknown",
       title: status.lastReadAt
@@ -29,6 +33,7 @@ export function balanceChip(status: BalanceStatus): {
     // Infobip: dinheiro + estimativa em SMS ("R$ 1.180,00 (cerca de 20.000 SMS)").
     const note = estimateNote(status);
     return {
+      label,
       text: statusBalanceText(status),
       tone,
       title:
@@ -38,6 +43,7 @@ export function balanceChip(status: BalanceStatus): {
   }
   const value = (status.balance ?? 0).toLocaleString("pt-BR");
   return {
+    label,
     text: value,
     tone,
     title: `Saldo de SMS na conta padrão da Short Brasil: ${value} SMS${read}. ${limit}`,
@@ -67,7 +73,7 @@ export function SmsBalanceChip() {
   const content = (
     <>
       <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span className="hidden sm:inline">Saldo SMS:</span>
+      <span className="hidden sm:inline">{chip.label}:</span>
       <span className="font-medium">{chip.text}</span>
     </>
   );

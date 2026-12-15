@@ -28,6 +28,7 @@ const base: BalanceStatus = {
 describe("saldo no header", () => {
   it("mostra o número com milhar e explica de onde vem", () => {
     const chip = balanceChip(base);
+    expect(chip.label).toBe("Saldo Short Brasil");
     expect(chip.text).toBe("99.993");
     expect(chip.tone).toBe("ok");
     expect(chip.title).toContain("avisa com 20.000 SMS ou menos");
@@ -57,6 +58,7 @@ describe("saldo no header", () => {
       balance: 20000,
       level: "low",
     });
+    expect(chip.label).toBe("Saldo Infobip");
     expect(plain(chip.text)).toBe("R$ 1.180,00 (cerca de 20.000 SMS)");
     expect(chip.tone).toBe("low");
     expect(chip.title).toContain("Saldo da conta padrão da Infobip");
