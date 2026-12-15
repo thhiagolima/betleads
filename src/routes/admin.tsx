@@ -55,6 +55,7 @@ import { PlatformHealthTab } from "@/components/admin/platform-health/platform-h
 import { GeneralFinanceTab } from "@/components/admin/general-finance/general-finance-tab";
 import { ProviderAccountsPanel } from "@/components/admin/provider-accounts-panel";
 import { SmsBalancePanel } from "@/components/admin/sms-balance-panel";
+import { SmsRouteCard } from "@/components/admin/sms-route-card";
 import { SmsRouteProbePanel } from "@/components/admin/sms-route-probe-panel";
 import { McpAccessPanel } from "@/components/admin/mcp-access-panel";
 import { getMyMcpStatus } from "@/lib/mcp/mcp.functions";
@@ -253,6 +254,7 @@ function AdminPage() {
         {view === "billing" && <BillingTab />}
         {view === "channels" && (
           <>
+            <SmsRouteCard />
             <ChannelObservabilityPanel />
             <SmsBalancePanel />
             <SmsRouteProbePanel />

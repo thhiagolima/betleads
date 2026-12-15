@@ -331,7 +331,8 @@ export function AccountsCard({
           </CardTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Contas da BetLeads que as casas podem usar. Contas do ambiente usam as credenciais do
-            servidor; escolha a padrão de cada canal com "Tornar padrão".
+            servidor; escolha a padrão de cada canal com "Tornar padrão" (a de SMS fica em
+            Canais › Rota de SMS).
           </p>
         </div>
         <Button size="sm" onClick={onCreate}>
@@ -362,9 +363,15 @@ export function AccountsCard({
               const houses = PROVIDER_CHANNELS.filter((c) => account.houses[c] > 0)
                 .map((c) => `${PROVIDER_CHANNEL_LABEL[c]}: ${account.houses[c]}`)
                 .join(" · ");
+              // A padrão de SMS é a "Rota de SMS" (Canais): troca com confirmação,
+              // casas afetadas e disjuntor. Aqui só os outros canais.
               const eligibleForDefault = account.channels.filter(
-                (c) => !account.defaultFor.includes(c),
+                (c) => c !== "sms" && !account.defaultFor.includes(c),
               );
+              const smsRouteHint =
+                !account.ownerTenantId &&
+                account.channels.includes("sms") &&
+                !account.defaultFor.includes("sms");
               const canToggleOff = !(account.status === "active" && account.defaultFor.length > 0);
               return (
                 <TableRow key={account.id}>
@@ -381,6 +388,11 @@ export function AccountsCard({
                             padrão de {PROVIDER_CHANNEL_LABEL[c]}
                           </Badge>
                         ))}
+                      </div>
+                    )}
+                    {smsRouteHint && (
+                      <div className="mt-1 text-meta text-muted-foreground">
+                        Para usar nos SMS: troque em Canais › Rota de SMS
                       </div>
                     )}
                     {account.ownerTenantId && (

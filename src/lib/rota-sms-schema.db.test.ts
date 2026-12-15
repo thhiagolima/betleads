@@ -76,8 +76,16 @@ describe("rota de SMS: Infobip como padrão de SMS", () => {
       [ADMIN],
     );
     expect(rows).toEqual([
-      { old_provider_account_id: SHORT_BRASIL, new_provider_account_id: INFOBIP, changed_by: ADMIN },
-      { old_provider_account_id: INFOBIP, new_provider_account_id: SHORT_BRASIL, changed_by: ADMIN },
+      {
+        old_provider_account_id: SHORT_BRASIL,
+        new_provider_account_id: INFOBIP,
+        changed_by: ADMIN,
+      },
+      {
+        old_provider_account_id: INFOBIP,
+        new_provider_account_id: SHORT_BRASIL,
+        changed_by: ADMIN,
+      },
     ]);
   });
 
