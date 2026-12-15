@@ -13,6 +13,8 @@ const state = vi.hoisted(() => ({
   providerAccounts: [] as Row[],
   overrides: [] as Row[],
   defaults: [] as Row[],
+  /** provider_breaker_report_failure calls (which breaker key opened). */
+  breakerFailures: [] as Row[],
 }));
 
 vi.mock("@/integrations/supabase/client.server", () => {
@@ -113,6 +115,10 @@ vi.mock("@/integrations/supabase/client.server", () => {
   async function rpc(fn: string, args: Row) {
     if (fn === "wallet_reserve") return reserve(args);
     if (fn === "wallet_refund") return refund(args);
+    if (fn === "provider_breaker_report_failure") {
+      state.breakerFailures.push(args);
+      return { data: [{ state: "open", opened: false }], error: null };
+    }
     throw new Error(`unexpected rpc ${fn}`);
   }
   return { supabaseAdmin: { from, rpc } };
@@ -187,6 +193,7 @@ describe("SMS delivery idempotency (ENV-02)", () => {
     state.providerAccounts.length = 0;
     state.overrides.length = 0;
     state.defaults.length = 0;
+    state.breakerFailures.length = 0;
     __resetProviderAccountsCacheForTests();
     vi.mocked(pauseChannelForInsufficientFunds).mockClear();
     process.env.SHORTCODE_SMS_TOKEN = "test-token";
@@ -489,16 +496,17 @@ describe("SMS delivery idempotency (ENV-02)", () => {
       expect(state.smsLogs[0]).toMatchObject({ provider: "infobip", provider_message_id: KEY });
     });
 
-    it("no credits on the PLATFORM default pauses the SMS channel, naming Infobip", async () => {
+    it("no credits on the PLATFORM default only opens the 'sms' breaker, never pauses the channel", async () => {
+      // Same as Short Brasil 505: the breaker recovers by itself (half-open
+      // probe after the recharge); the channel pause would need a manual unpause.
       infobipIsDefault();
       vi.stubGlobal("fetch", noCredits());
       const r = await send();
       expect(r).toMatchObject({ ok: false, errorKind: "provider_account" });
-      expect(pauseChannelForInsufficientFunds).toHaveBeenCalledWith(
-        "sms",
-        expect.stringContaining("Infobip"),
-        "Infobip",
-      );
+      expect(pauseChannelForInsufficientFunds).not.toHaveBeenCalled();
+      expect(state.breakerFailures).toEqual([
+        expect.objectContaining({ p_channel: "sms", p_reason: "no_balance" }),
+      ]);
       expect(charged()).toBe(0);
     });
 
@@ -514,6 +522,12 @@ describe("SMS delivery idempotency (ENV-02)", () => {
       const r = await send();
       expect(r).toMatchObject({ ok: false, errorKind: "provider_account" });
       expect(pauseChannelForInsufficientFunds).not.toHaveBeenCalled();
+      expect(state.breakerFailures).toEqual([
+        expect.objectContaining({
+          p_channel: `sms:${DEFAULT_INFOBIP_ACCOUNT_ID}`,
+          p_reason: "no_balance",
+        }),
+      ]);
     });
   });
 });

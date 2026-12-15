@@ -41,13 +41,10 @@ import {
   readSmsBreaker,
   reportSmsProviderAccountFailure,
   reportUnknownSmsProviderRefusal,
-  isPlatformSmsDefaultAccount,
   smsAccountAlertLabel,
   smsBreakerKey,
-  smsProviderDisplayName,
   smsSuspendedMessage,
 } from "./sms-provider-breaker.server";
-import { pauseChannelForInsufficientFunds } from "./dispatch-pause-insufficient.server";
 import type { LinkTrackingContext } from "./shortio.server";
 import { conversionFunnelSnapshot } from "./conversion-funnel";
 import { campaignShortDomainColumn } from "./campaign-refs.server";
@@ -1296,21 +1293,10 @@ export async function sendSmsInternal(args: {
         key: breakerKey,
         accountLabel: resolvedAccount.account ? smsAccountAlertLabel(resolvedAccount.account) : null,
       });
-      // Infobip out of credits on the PLATFORM default: the whole SMS channel
-      // pauses (dispatch_pause_state), naming Infobip. A house's own account or
-      // a non-default account only opens its own breaker.
-      if (
-        accountReason === "no_balance" &&
-        viaInfobip &&
-        resolvedAccount.account &&
-        isPlatformSmsDefaultAccount(resolvedAccount.account)
-      ) {
-        await pauseChannelForInsufficientFunds(
-          "sms",
-          errorSummary ?? `HTTP ${r.status}`,
-          smsProviderDisplayName(resolvedAccount.account.provider),
-        );
-      }
+      // No balance (Short Brasil 505 or Infobip NOT_ENOUGH_CREDITS/402) only
+      // opens the breaker of that account ('sms' for the platform default):
+      // it recovers by itself via the half-open probe after the recharge.
+      // Never the global channel pause (dispatch_pause_state, manual unpause).
     } else if (r.ok) {
       await noteSmsProviderSuccess(sendStartedAt, breakerKey);
     }

@@ -312,11 +312,7 @@ describe("SMS flow dispatcher — wallet refusal stays per-house (PG3 Task 1)", 
     await runSmsDispatcher({ limit: 10 });
 
     expect(pauseChannelForInsufficientFunds).toHaveBeenCalledTimes(1);
-    expect(pauseChannelForInsufficientFunds).toHaveBeenCalledWith(
-      "sms",
-      expect.any(String),
-      "Short Brasil",
-    );
+    expect(pauseChannelForInsufficientFunds).toHaveBeenCalledWith("sms", expect.any(String));
   });
 });
 

@@ -1,6 +1,5 @@
 // Helper compartilhado: detecta resposta de "sem saldo" do provedor
-// (HTTP 402, body com INSUFFICIENT_FUNDS da Short Brasil ou NOT_ENOUGH_CREDITS
-// da Infobip) e pausa o canal em
+// (HTTP 402 ou body contendo INSUFFICIENT_FUNDS) e pausa o canal em
 // dispatch_pause_state pra todos os tenants, evitando queimar leads
 // como "failed" quando o motor está com saldo zero no provedor.
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
@@ -8,9 +7,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 export function isInsufficientFunds(status: number | undefined, body: unknown): boolean {
   if (status === 402) return true;
   const text = typeof body === "string" ? body : JSON.stringify(body ?? "").slice(0, 600);
-  return /INSUFFICIENT_FUNDS|insufficient.?funds|NOT_ENOUGH_CREDITS|not\s+enough\s+credits?|sem\s+saldo|sem\s+cr[ée]dito|no\s+credit/i.test(
-    text,
-  );
+  return /INSUFFICIENT_FUNDS|insufficient.?funds|sem\s+saldo|no\s+credit/i.test(text);
 }
 
 const lastPauseAt: Record<string, number> = {};

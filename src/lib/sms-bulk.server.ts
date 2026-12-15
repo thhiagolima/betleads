@@ -54,12 +54,9 @@ import {
   noteSmsProviderSuccess,
   reportSmsProviderAccountFailure,
   reportUnknownSmsProviderRefusal,
-  isPlatformSmsDefaultAccount,
   smsAccountAlertLabel,
   smsBreakerKey,
-  smsProviderDisplayName,
 } from "./sms-provider-breaker.server";
-import { pauseChannelForInsufficientFunds } from "./dispatch-pause-insufficient.server";
 import { findAcceptedDeliveryKeys, type CampaignDb } from "./campaign-recipients.server";
 import {
   markTrackedDispatchesFailed,
@@ -476,8 +473,9 @@ function chunkSettlements(chunk: Prepared[]) {
 
 /**
  * The provider refused the ACCOUNT of a batch: opens that account's breaker
- * (named in the alert). Infobip out of credits on the PLATFORM default also
- * pauses the whole SMS channel (dispatch_pause_state), like sendSmsInternal.
+ * (named in the alert). No balance on any provider (Short Brasil 505, Infobip
+ * NOT_ENOUGH_CREDITS/402) only feeds the breaker, never the global channel
+ * pause, like sendSmsInternal.
  */
 async function reportBulkAccountFailure(
   account: SmsAccount,
@@ -488,17 +486,6 @@ async function reportBulkAccountFailure(
     key: smsBreakerKey(account.id),
     accountLabel: smsAccountAlertLabel(account),
   });
-  if (
-    failure.reason === "no_balance" &&
-    account.provider === "infobip" &&
-    isPlatformSmsDefaultAccount(account)
-  ) {
-    await pauseChannelForInsufficientFunds(
-      "sms",
-      failure.error,
-      smsProviderDisplayName(account.provider),
-    );
-  }
 }
 
 /**

@@ -677,6 +677,31 @@ describe("sendSmsBatch (ENV-10, Short Brasil bulk)", () => {
         });
       });
 
+      it("no credits on the PLATFORM default Infobip only opens the 'sms' breaker, never pauses the channel", async () => {
+        // Same as Short Brasil 505: auto-recovers via the half-open probe after
+        // the recharge; the channel pause would need a manual unpause.
+        fake.db.rows("platform_channel_defaults").push({ channel: "sms", provider_account_id: OWN_ACCOUNT });
+        fake.db.rows("dispatch_pause_state").push({ channel: "sms", paused: false });
+        __resetProviderAccountsCacheForTests();
+        const reports: Array<Record<string, unknown>> = [];
+        fake.db.onRpc("provider_breaker_report_failure", (args) => {
+          reports.push(args);
+          return { data: [{ state: "open", opened: true, open_count: 1, alert_due: false }], error: null };
+        });
+        infobipBehaviour = () =>
+          Response.json(
+            { requestError: { serviceException: { messageId: "NOT_ENOUGH_CREDITS", text: "Not enough credits" } } },
+            { status: 402 },
+          );
+        const r = await sendSmsBatch([ib(1), ib(2)]);
+        expect(
+          r.outcomes.every((o) => o.status === "failed" && o.retryable && o.errorKind === "provider_account"),
+        ).toBe(true);
+        expect(reports).toEqual([expect.objectContaining({ p_channel: "sms", p_reason: "no_balance" })]);
+        expect(fake.db.rows("dispatch_pause_state")).toEqual([{ channel: "sms", paused: false }]);
+        expect(credits.charged()).toBe(0);
+      });
+
       it("1.200 recipients go out in requests of up to 500, one personalised message per recipient keyed by its delivery key", async () => {
         const items = Array.from({ length: 1200 }, (_, i) => ib(i + 1));
         const r = await sendSmsBatch(items);

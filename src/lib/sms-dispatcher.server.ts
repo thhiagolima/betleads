@@ -792,7 +792,11 @@ async function runSmsFlowBatch({
     } else {
       const status = r.status ?? 0;
       const isAuthError = status === 401 || status === 403;
-      const insufficient = isInsufficientFunds(status, (r as { body?: unknown }).body);
+      // Infobip no balance never pauses the channel: it arrives as
+      // errorKind 'provider_account' (breaker 'sms', auto-recovers), above.
+      const insufficient =
+        (r as { provider?: string | null }).provider !== "infobip" &&
+        isInsufficientFunds(status, (r as { body?: unknown }).body);
       const transient =
         status === 0 || status >= 500 || status === 429 || isAuthError || insufficient;
       const bodySnippet =
@@ -819,15 +823,10 @@ async function runSmsFlowBatch({
         await registerThrottle("sms", 600, `auth_error_${status}: ${lastProviderError}`);
       }
 
-      // Sem saldo na conta padrão da plataforma (Short Brasil ou Infobip):
-      // pausa o canal de SMS pra todos os tenants e reagenda o lead. Sem isso,
-      // o motor queimaria toda a fila como "failed".
+      // Sem saldo na Short Brasil: pausa o canal de SMS pra todos os tenants
+      // e reagenda o lead. Sem isso, o motor queimaria toda a fila como "failed".
       if (insufficient && platformAccount) {
-        await pauseChannelForInsufficientFunds(
-          "sms",
-          lastProviderError,
-          (r as { provider?: string | null }).provider === "infobip" ? "Infobip" : "Short Brasil",
-        );
+        await pauseChannelForInsufficientFunds("sms", lastProviderError);
         await registerThrottle("sms", 1800, `insufficient_funds: ${lastProviderError}`);
       }
 
