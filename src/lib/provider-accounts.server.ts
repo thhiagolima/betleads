@@ -165,7 +165,9 @@ export function envInfobipAccount(): InfobipAccount {
     baseUrl: trimBaseUrl(process.env.INFOBIP_BASE_URL),
     apiKey: process.env.INFOBIP_API_KEY?.trim() ?? "",
     voiceFrom: process.env.INFOBIP_VOICE_FROM?.replace(/\D/g, "") ?? "",
-    smsFrom: "",
+    // Remetente do SMS quando a conta env vira a rota de SMS da plataforma;
+    // vazio = o remetente padrão da conta na Infobip.
+    smsFrom: process.env.INFOBIP_SMS_FROM?.trim() ?? "",
   };
 }
 
@@ -239,6 +241,8 @@ type Snapshot = {
 export const PROVIDER_ACCOUNTS_CACHE_MS = 30_000;
 
 let snapshot: Snapshot | null = null;
+/** Conta padrão de SMS do último snapshot lido (sms-provider-breaker precisa dela sem await). */
+let lastPlatformSmsDefaultId: string = DEFAULT_SHORT_BRASIL_ACCOUNT_ID;
 let loading: Promise<Snapshot | null> | null = null;
 const decrypted = new Map<string, Promise<AnyProviderAccount>>();
 
@@ -323,6 +327,8 @@ async function currentSnapshot(): Promise<Snapshot | null> {
           }
         }
         snapshot = next;
+        lastPlatformSmsDefaultId =
+          next.defaults.get("sms") ?? DEFAULT_SHORT_BRASIL_ACCOUNT_ID;
         return next;
       })
       .catch((error) => {
@@ -490,6 +496,16 @@ export async function platformDefaultAccountId(channel: ProviderChannel): Promis
   const snap = await currentSnapshot();
   const accountId = snap?.defaults.get(channel);
   return snap && accountId ? accountId : envDefaultAccountId(channel);
+}
+
+/**
+ * Id da conta padrão de SMS conforme o último snapshot lido, sem ir ao banco
+ * (a chave do disjuntor da plataforma é síncrona). Antes do primeiro
+ * snapshot: a conta env da Short Brasil. Quem precisa do valor certo chama
+ * platformDefaultAccountId("sms") antes, o que também atualiza este.
+ */
+export function platformSmsDefaultIdSync(): string {
+  return lastPlatformSmsDefaultId;
 }
 
 /**
