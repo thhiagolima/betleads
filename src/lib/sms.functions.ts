@@ -41,9 +41,13 @@ import {
   readSmsBreaker,
   reportSmsProviderAccountFailure,
   reportUnknownSmsProviderRefusal,
+  isPlatformSmsDefaultAccount,
+  smsAccountAlertLabel,
   smsBreakerKey,
+  smsProviderDisplayName,
   smsSuspendedMessage,
 } from "./sms-provider-breaker.server";
+import { pauseChannelForInsufficientFunds } from "./dispatch-pause-insufficient.server";
 import type { LinkTrackingContext } from "./shortio.server";
 import { conversionFunnelSnapshot } from "./conversion-funnel";
 import { campaignShortDomainColumn } from "./campaign-refs.server";
@@ -842,48 +846,68 @@ export async function refundSmsCredit(tenantId: string, referenceId: string, rea
 }
 
 /**
- * A Short Brasil timeout stays charged until the provider's id arrives in a
- * callback (the user's rule, 12-11: charge every SMS that gets a Short Brasil
- * id, never one that does not). Past this window without an id it is refunded.
+ * A timeout stays charged until there is proof the SMS left (the user's rule,
+ * 12-11: charge every SMS that gets a Short Brasil id, never one that does
+ * not). Short Brasil: the provider's id arrives in a callback. Infobip: the
+ * id is ours (stored at send time), so the proof is any delivery report
+ * (last_callback). Past this window without it, the send is refunded.
  */
 export const SMS_TIMEOUT_ID_WAIT_HOURS = 24;
 /** Bounded lookback so the scan uses the created_at index (sms_send_logs is large). */
 const SMS_TIMEOUT_LOOKBACK_MS = 7 * 86_400_000;
 
+/** Per provider: which column is still empty while nothing proved the send left. */
+const TIMEOUT_PROOF = {
+  "short-brasil": { column: "provider_message_id", label: "Sem id da Short Brasil" },
+  infobip: { column: "last_callback", label: "Sem relatório de entrega da Infobip" },
+} as const;
+
 export async function refundTimedOutSmsWithoutProviderId(
   opts: { now?: number; limit?: number } = {},
 ): Promise<{ refunded: number }> {
+  let refunded = 0;
+  for (const provider of ["short-brasil", "infobip"] as const) {
+    refunded += await refundTimedOutSmsOf(provider, opts);
+  }
+  return { refunded };
+}
+
+async function refundTimedOutSmsOf(
+  provider: keyof typeof TIMEOUT_PROOF,
+  opts: { now?: number; limit?: number },
+): Promise<number> {
+  const { column, label } = TIMEOUT_PROOF[provider];
   const now = opts.now ?? Date.now();
   const cutoff = new Date(now - SMS_TIMEOUT_ID_WAIT_HOURS * 3_600_000);
   const since = new Date(now - SMS_TIMEOUT_LOOKBACK_MS);
   const { data: candidates, error: listError } = await (supabaseAdmin as any)
     .from("sms_send_logs")
     .select("id")
-    .eq("provider", "short-brasil")
+    .eq("provider", provider)
     .eq("status", "sent")
-    .is("provider_message_id", null)
+    .is(column, null)
     .eq("provider_response->>outcome_unknown", "true")
     .gte("created_at", since.toISOString())
     .lt("created_at", cutoff.toISOString())
     .limit(opts.limit ?? 1000);
-  if (listError)
-    throw new Error(`Falha ao listar SMS sem id da Short Brasil: ${listError.message}`);
+  if (listError) throw new Error(`Falha ao listar SMS (${label}): ${listError.message}`);
   const ids = ((candidates ?? []) as Array<{ id: string }>).map((row) => row.id);
-  if (ids.length === 0) return { refunded: 0 };
-  // Claimed by the update itself: a callback that fills the id first wins.
+  if (ids.length === 0) return 0;
+  // Claimed by the update itself: a callback that arrives first wins.
+  const reason = `${label} em ${SMS_TIMEOUT_ID_WAIT_HOURS} h após o tempo esgotado`;
   const { data, error } = await (supabaseAdmin as any)
     .from("sms_send_logs")
     .update({
       status: "error",
       delivery_status: "failed",
       billed_units: 0,
-      error: `Sem id da Short Brasil em ${SMS_TIMEOUT_ID_WAIT_HOURS} h após o tempo esgotado; estornado`,
+      error: `${reason}; estornado`,
     })
     .in("id", ids)
     .eq("status", "sent")
-    .is("provider_message_id", null)
+    .is(column, null)
     .select("id, tenant_id, provider_response");
-  if (error) throw new Error(`Falha ao estornar SMS sem id da Short Brasil: ${error.message}`);
+  if (error) throw new Error(`Falha ao estornar SMS (${label}): ${error.message}`);
   const rows = (data ?? []) as Array<{
     id: string;
     tenant_id: string | null;
@@ -892,13 +916,9 @@ export async function refundTimedOutSmsWithoutProviderId(
   for (const row of rows) {
     const referenceId = row.provider_response?.billing_reference_id;
     if (!row.tenant_id || !referenceId || row.provider_response?.credit_reserved !== true) continue;
-    await refundSmsCredit(
-      row.tenant_id,
-      referenceId,
-      `Sem id da Short Brasil em ${SMS_TIMEOUT_ID_WAIT_HOURS} h após o tempo esgotado`,
-    );
+    await refundSmsCredit(row.tenant_id, referenceId, reason);
   }
-  return { refunded: rows.length };
+  return rows.length;
 }
 
 /** Max refunded attempts of one delivery that still get a deterministic billing reference. */
@@ -970,17 +990,29 @@ export async function reserveSmsCreditForDelivery(
       };
 }
 
-/** Log of a previous send of this delivery that the provider already accepted. */
-async function findAcceptedSmsForDeliveryKey(deliveryKey: string): Promise<string | null> {
+/**
+ * Log of a previous send of this delivery that the provider already accepted
+ * (or that may have left: a timeout is logged 'sent'). 'pending'/'error' rows
+ * never count. Returns its provider too (labels of the retry).
+ */
+async function findAcceptedSmsForDeliveryKey(
+  deliveryKey: string,
+): Promise<{ id: string; provider: SmsLogProvider | null } | null> {
   const { data, error } = await supabaseAdmin
     .from("sms_send_logs")
-    .select("id")
+    .select("id, provider")
     .eq("idempotency_key", deliveryKey)
     .in("status", ["sent", "delivered", "enviado", "entregue"])
     .limit(1);
   if (error) throw new Error(error.message);
-  return data?.[0]?.id ?? null;
+  const row = (data?.[0] ?? null) as { id: string; provider?: string | null } | null;
+  if (!row?.id) return null;
+  const provider =
+    row.provider === "infobip" || row.provider === "short-brasil" ? row.provider : null;
+  return { id: row.id, provider };
 }
+
+type SmsLogProvider = "short-brasil" | "infobip";
 
 /** Envia um SMS, registra log e retorna o resultado. Server-only. */
 export async function sendSmsInternal(args: {
@@ -1059,13 +1091,14 @@ export async function sendSmsInternal(args: {
   // A retried delivery whose provider call was already accepted (e.g. the
   // worker failed after sending) must not reach the provider or billing again.
   if (args.deliveryKey) {
-    const acceptedLogId = await findAcceptedSmsForDeliveryKey(args.deliveryKey);
-    if (acceptedLogId) {
+    const accepted = await findAcceptedSmsForDeliveryKey(args.deliveryKey);
+    if (accepted) {
       return {
         ok: true as const,
         status: 200,
-        response: JSON.stringify({ already_sent: true, sms_log_id: acceptedLogId }),
+        response: JSON.stringify({ already_sent: true, sms_log_id: accepted.id }),
         alreadySent: true as const,
+        provider: accepted.provider,
       };
     }
   }
@@ -1226,11 +1259,16 @@ export async function sendSmsInternal(args: {
     // The Infobip adapter reports its own message id, refusal reason and account
     // verdict; the Short Brasil fields are read from its body.
     const viaInfobip = "provider" in r && r.provider === "infobip";
-    const providerMessageId = r.ok
-      ? viaInfobip
+    // Infobip: the message id IS our idempotency key (we send it as messageId),
+    // so it is stored on every row that may have left, timeout included: a
+    // late delivery report still finds the row. Short Brasil: only its own id.
+    const providerMessageId = viaInfobip
+      ? r.ok
         ? r.providerMessageId
-        : extractProviderMessageId(r.body)
-      : null;
+        : r.idempotencyKey || null
+      : r.ok
+        ? extractProviderMessageId(r.body)
+        : null;
     const errorSummary = r.ok
       ? null
       : viaInfobip
@@ -1256,7 +1294,23 @@ export async function sendSmsInternal(args: {
         error: errorSummary ?? `HTTP ${r.status}`,
         sendStartedAt,
         key: breakerKey,
+        accountLabel: resolvedAccount.account ? smsAccountAlertLabel(resolvedAccount.account) : null,
       });
+      // Infobip out of credits on the PLATFORM default: the whole SMS channel
+      // pauses (dispatch_pause_state), naming Infobip. A house's own account or
+      // a non-default account only opens its own breaker.
+      if (
+        accountReason === "no_balance" &&
+        viaInfobip &&
+        resolvedAccount.account &&
+        isPlatformSmsDefaultAccount(resolvedAccount.account)
+      ) {
+        await pauseChannelForInsufficientFunds(
+          "sms",
+          errorSummary ?? `HTTP ${r.status}`,
+          smsProviderDisplayName(resolvedAccount.account.provider),
+        );
+      }
     } else if (r.ok) {
       await noteSmsProviderSuccess(sendStartedAt, breakerKey);
     }
@@ -1271,11 +1325,14 @@ export async function sendSmsInternal(args: {
         error: errorSummary ?? "Sem resposta do provedor",
       });
     }
-    // Short Brasil timeout/reset after the request left: the SMS goes out anyway
-    // (12-10: all 509 timed-out sends in the provider's report had a carrier
-    // status). It stays charged and logged as sent; a retry then finds it as
-    // already sent and never resends it.
-    const sentWithoutAnswer = !r.ok && !viaInfobip && r.errorKind === "outcome_unknown";
+    // Timeout/reset after the request left (Short Brasil or Infobip): the SMS
+    // goes out anyway (12-10: all 509 timed-out Short Brasil sends in the
+    // provider's report had a carrier status; Infobip has no request
+    // idempotency either). It stays charged and logged as sent; a retry then
+    // finds it as already sent and never resends it. Without proof it left
+    // (Short Brasil id / Infobip delivery report) within
+    // SMS_TIMEOUT_ID_WAIT_HOURS it is refunded (refundTimedOutSmsWithoutProviderId).
+    const sentWithoutAnswer = !r.ok && r.errorKind === "outcome_unknown";
     if (!r.ok && !sentWithoutAnswer && creditReserved && billingTenantId) {
       await refundSmsCredit(
         billingTenantId,
@@ -1336,11 +1393,23 @@ export async function sendSmsInternal(args: {
       await markTrackedDispatchesFailed(trackedDispatchIds);
     }
 
+    // Provider of the account that sent (labels: job runs, journey executions).
+    const sentVia: SmsLogProvider | null = viaInfobip
+      ? "infobip"
+      : resolvedAccount.account
+        ? "short-brasil"
+        : null;
     return r.ok
-      ? { ok: true as const, status: r.status, response: JSON.stringify(r.body ?? null) }
+      ? {
+          ok: true as const,
+          status: r.status,
+          response: JSON.stringify(r.body ?? null),
+          provider: sentVia,
+        }
       : {
           ok: false as const,
           status: r.status,
+          provider: sentVia,
           error: errorSummary ?? `HTTP ${r.status}`,
           // provider_account is retryable later (nothing was sent, credit refunded).
           temporary: isTemporary || accountReason !== null,

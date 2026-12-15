@@ -66,6 +66,7 @@ describe("postInfobipSms", () => {
           destinations: [{ to: "5511999990000", messageId: "key-1" }],
           from: "CasaUm",
           text: "Oi João",
+          validityPeriod: 120,
           callbackData: "key-1",
           notifyUrl: "https://app.example/api/public/infobip/sms/events?token=sms-hook-token",
           notifyContentType: "application/json",

@@ -27,6 +27,7 @@ import {
   PLATFORM_SMS_BREAKER_KEY,
   readSmsBreaker,
   releaseSmsProbe,
+  smsAccountAlertLabel,
   smsBreakerKey,
   smsSuspendedMessage,
   type BreakerSnapshot,
@@ -55,7 +56,7 @@ export function __resetOwnedSmsTimeoutsForTests() {
  * `sms:<id>` opens. Any HTTP answer resets the count. Never throws.
  */
 export async function noteOwnedSmsTransport(args: {
-  account: { id: string; ownerTenantId: string | null };
+  account: { id: string; ownerTenantId: string | null; provider?: string; label?: string };
   /** The request was aborted by the timeout (no HTTP response). */
   timedOut: boolean;
   /** The provider answered with an HTTP status (whatever it was). */
@@ -87,6 +88,7 @@ export async function noteOwnedSmsTransport(args: {
     error: args.error,
     sendStartedAt: args.sendStartedAt,
     key,
+    accountLabel: smsAccountAlertLabel(account),
   });
 }
 

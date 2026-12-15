@@ -550,7 +550,9 @@ export async function processSmsCampaignTick(
   // Bulk path: as fast as the provider allows. The pace comes from the
   // channel budget (channel_rate_limits, sized to the account limit), not from
   // rate_per_minute, which the composer always fills with the 1000 default.
-  // Infobip bulk (unthrottled): everything left, in one batch, this tick.
+  // Infobip bulk (unthrottled): no quota nor channel budget; batches of
+  // SMS_CAMPAIGN_BULK_BATCH back to back until the run's deadline (one huge
+  // batch would spend the whole 45 s budget preparing links/logs/credits).
   const bulk = Boolean(deps.sendBatch);
   const unthrottled = bulk && deps.unthrottled === true;
   const quota = unthrottled
@@ -594,7 +596,7 @@ export async function processSmsCampaignTick(
       gate.mode === "probe"
         ? 1
         : unthrottled
-          ? targets.length
+          ? campaignBulkBatchSize(targets.length)
           : bulk
             ? campaignBulkBatchSize(quota - processedSendable)
             : campaignBatchSize(concurrency, quota - processedSendable);

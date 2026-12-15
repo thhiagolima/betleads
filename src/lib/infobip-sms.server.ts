@@ -36,6 +36,13 @@ export type InfobipSmsResult = {
   timedOut?: boolean;
 };
 
+/**
+ * Minutes Infobip keeps trying to deliver a message (validityPeriod of
+ * /sms/2/text/advanced, per message). Past it the SMS expires (EXPIRED report)
+ * instead of reaching the lead hours later, out of context.
+ */
+export const INFOBIP_SMS_VALIDITY_MINUTES = 120;
+
 /** Platform accounts; a house-owned account uses OWNED_ACCOUNT_REQUEST_TIMEOUT_MS. */
 const REQUEST_TIMEOUT_MS = 15_000;
 const NOT_SENT_MAX_ATTEMPTS = 3;
@@ -110,8 +117,20 @@ function accountReasonOf(
   return null;
 }
 
-/** Bulk request: a 5k-message payload may take longer than one SMS, even on an owned account. */
-export const INFOBIP_SMS_BULK_TIMEOUT_MS = 60_000;
+/**
+ * Messages per bulk request: sendSmsBatch splits a larger batch into several
+ * requests. Small enough for a fast answer (and a bounded blast radius on an
+ * unknown outcome), large enough that a campaign tick of the 45 s budget sends
+ * thousands.
+ */
+export const INFOBIP_SMS_BULK_MAX_MESSAGES = 500;
+
+/**
+ * Bulk request timeout (500 messages answer in a few seconds). Kept under the
+ * 45 s campaign run budget so one stuck request never overruns the run; a
+ * timeout is an unknown outcome (never resent, the delivery reports settle it).
+ */
+export const INFOBIP_SMS_BULK_TIMEOUT_MS = 30_000;
 
 export type InfobipBulkMessage = {
   /** Digits only (E.164 without "+"). */
@@ -163,6 +182,7 @@ export async function postInfobipSmsBulk(
       destinations: [{ to: m.to, messageId: m.key }],
       ...(account.smsFrom ? { from: account.smsFrom } : {}),
       text: m.text,
+      validityPeriod: INFOBIP_SMS_VALIDITY_MINUTES,
       callbackData: m.key,
       ...(reportUrl ? { notifyUrl: reportUrl, notifyContentType: "application/json" } : {}),
     })),
@@ -293,6 +313,7 @@ export async function postInfobipSms(
         destinations: [{ to: to.replace(/\D/g, ""), messageId: idempotencyKey }],
         ...(account.smsFrom ? { from: account.smsFrom } : {}),
         text: message,
+        validityPeriod: INFOBIP_SMS_VALIDITY_MINUTES,
         callbackData: idempotencyKey,
         ...(reportUrl ? { notifyUrl: reportUrl, notifyContentType: "application/json" } : {}),
       },

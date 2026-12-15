@@ -677,18 +677,18 @@ describe("sendSmsBatch (ENV-10, Short Brasil bulk)", () => {
         });
       });
 
-      it("1.200 recipients go out in ONE request, one personalised message per recipient keyed by its delivery key", async () => {
+      it("1.200 recipients go out in requests of up to 500, one personalised message per recipient keyed by its delivery key", async () => {
         const items = Array.from({ length: 1200 }, (_, i) => ib(i + 1));
         const r = await sendSmsBatch(items);
 
-        expect(r.httpCalls).toBe(1);
-        expect(r.lotes).toEqual(["bulk-1"]);
+        expect(r.httpCalls).toBe(3);
+        expect(r.lotes).toEqual(["bulk-1", "bulk-1", "bulk-1"]);
         const [body] = infobipBodies();
-        expect(infobipBodies()).toHaveLength(1);
-        expect(body.messages).toHaveLength(1200);
+        expect(infobipBodies().map((b) => b.messages.length)).toEqual([500, 500, 200]);
         expect(body.messages[0]).toMatchObject({
           destinations: [{ to: "5511910000001", messageId: key(1) }],
           text: "Oi Jogador 1, sua oferta: https://casa.example/promo",
+          validityPeriod: 120,
           callbackData: key(1),
         });
         expect(r.outcomes.every((o) => o.status === "accepted")).toBe(true);

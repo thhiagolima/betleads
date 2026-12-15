@@ -29,9 +29,10 @@
 //                                     is safe
 //
 // Infobip accounts (transport 'infobip-bulk') go through the same pipeline in
-// ONE request for the whole batch (POST /sms/2/text/advanced with one message
-// per recipient, postInfobipSmsBulk), no chunking and independent of
-// SMS_BULK_ENABLED. The delivery key is the Infobip messageId, so the
+// one request per INFOBIP_SMS_BULK_MAX_MESSAGES (POST /sms/2/text/advanced
+// with one message per recipient, postInfobipSmsBulk), independent of
+// SMS_BULK_ENABLED, whether the account is a house's own or the platform
+// default. The delivery key is the Infobip messageId, so the
 // write-ahead row already carries provider_message_id and an early callback
 // (or one after an unknown outcome) finds it.
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
@@ -53,8 +54,12 @@ import {
   noteSmsProviderSuccess,
   reportSmsProviderAccountFailure,
   reportUnknownSmsProviderRefusal,
+  isPlatformSmsDefaultAccount,
+  smsAccountAlertLabel,
   smsBreakerKey,
+  smsProviderDisplayName,
 } from "./sms-provider-breaker.server";
+import { pauseChannelForInsufficientFunds } from "./dispatch-pause-insufficient.server";
 import { findAcceptedDeliveryKeys, type CampaignDb } from "./campaign-recipients.server";
 import {
   markTrackedDispatchesFailed,
@@ -89,7 +94,7 @@ import {
   tryAcquireAccountSlot,
 } from "./owned-account-isolation.server";
 import { noteOwnedSmsTransport } from "./sms-account-gates.server";
-import { postInfobipSmsBulk } from "./infobip-sms.server";
+import { INFOBIP_SMS_BULK_MAX_MESSAGES, postInfobipSmsBulk } from "./infobip-sms.server";
 
 /** Items per HTTP request. The provider accepts 5000; 500 limits the blast radius. */
 export const SMS_BULK_CHUNK_SIZE = 500;
@@ -470,6 +475,33 @@ function chunkSettlements(chunk: Prepared[]) {
 }
 
 /**
+ * The provider refused the ACCOUNT of a batch: opens that account's breaker
+ * (named in the alert). Infobip out of credits on the PLATFORM default also
+ * pauses the whole SMS channel (dispatch_pause_state), like sendSmsInternal.
+ */
+async function reportBulkAccountFailure(
+  account: SmsAccount,
+  failure: { reason: ProviderAccountReason; error: string; sendStartedAt: Date },
+) {
+  await reportSmsProviderAccountFailure({
+    ...failure,
+    key: smsBreakerKey(account.id),
+    accountLabel: smsAccountAlertLabel(account),
+  });
+  if (
+    failure.reason === "no_balance" &&
+    account.provider === "infobip" &&
+    isPlatformSmsDefaultAccount(account)
+  ) {
+    await pauseChannelForInsufficientFunds(
+      "sms",
+      failure.error,
+      smsProviderDisplayName(account.provider),
+    );
+  }
+}
+
+/**
  * Settles a chunk the provider answered item by item: accepted rows get the
  * provider id and 'sent'; the others fail and are refunded. An item whose
  * refusal was about the ACCOUNT comes back retryable (`provider_account`).
@@ -491,10 +523,9 @@ async function settleItemizedChunk(args: {
   const provider = logProviderOf(account);
   if (map.size > 0) await noteSmsProviderSuccess(args.sendStartedAt, smsBreakerKey(account.id));
   if (args.accountFailure) {
-    await reportSmsProviderAccountFailure({
+    await reportBulkAccountFailure(account, {
       ...args.accountFailure,
       sendStartedAt: args.sendStartedAt,
-      key: smsBreakerKey(account.id),
     });
   }
   const ok = chunk.filter((p) => map.has(p.item.deliveryKey));
@@ -643,11 +674,10 @@ async function sendChunk(account: ShortBrasilAccount, chunk: Prepared[]): Promis
     const accountReason = smsProviderAccountReason(call.status, call.body);
     if (accountReason) {
       const reason = summarizeProviderError(call.status, call.body);
-      await reportSmsProviderAccountFailure({
+      await reportBulkAccountFailure(account, {
         reason: accountReason,
         error: reason,
         sendStartedAt,
-        key: smsBreakerKey(account.id),
       });
       return wholeChunkFailed(reason, true, "provider_account", accountReason === "no_balance");
     }
@@ -725,11 +755,10 @@ async function sendInfobipChunk(account: InfobipAccount, chunk: Prepared[]): Pro
   if (accepted.size === 0 && rejected.size === 0) {
     // Request-level answer: nothing itemized was processed.
     if (call.accountReason) {
-      await reportSmsProviderAccountFailure({
+      await reportBulkAccountFailure(account, {
         reason: call.accountReason,
         error: call.errorSummary,
         sendStartedAt,
-        key: smsBreakerKey(account.id),
       });
       return wholeChunkFailed(
         call.errorSummary,
@@ -1203,11 +1232,11 @@ export async function sendSmsBatch(
     if (failLogs.length > 0) await insertLogs(failLogs);
 
     phase("credits");
-    // d/e/f. One HTTP call per chunk; Infobip takes the whole batch in one call.
+    // d/e/f. One HTTP call per chunk (Short Brasil 500, Infobip INFOBIP_SMS_BULK_MAX_MESSAGES).
     const lotes: string[] = [];
     let httpCalls = 0;
     const chunkSize =
-      account.provider === "infobip" ? Math.max(1, prepared.length) : SMS_BULK_CHUNK_SIZE;
+      account.provider === "infobip" ? INFOBIP_SMS_BULK_MAX_MESSAGES : SMS_BULK_CHUNK_SIZE;
     for (let offset = 0; offset < prepared.length; offset += chunkSize) {
       const chunk = prepared.slice(offset, offset + chunkSize);
       try {

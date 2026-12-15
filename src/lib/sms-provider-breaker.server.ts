@@ -15,8 +15,13 @@
 //
 // State lives in public.provider_circuit_breakers (migration
 // 20261015123000_sms_provider_breaker.sql), one row per breaker key: 'sms' for
-// the platform account, 'sms:<provider_account_id>' for a house's own account
-// (smsBreakerKey). Every transition is one RPC that locks that row, so
+// the CURRENT platform SMS default account (Short Brasil or Infobip, chosen by
+// the super admin in platform_channel_defaults), 'sms:<provider_account_id>'
+// for any other account: a house's own account, or a platform account that is
+// not the default (e.g. Short Brasil after the default moved to Infobip, for a
+// house overridden back to it). smsBreakerKey decides. When the default
+// changes, the route-switch action calls resetPlatformSmsBreaker so the new
+// default never inherits the old one's open state. Every transition is one RPC that locks that row, so
 // concurrent workers/processes cannot double-open, double-probe or
 // double-alert. Reporting happens in sendSmsInternal and in the bulk sender,
 // so every SMS path (journeys, flows, campaigns, manual/test sends) feeds the
@@ -30,18 +35,61 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { pingHeartbeat } from "@/lib/observability/job-monitor.server";
 import { captureServerMessage } from "@/lib/observability/sentry.server";
 import type { ProviderAccountReason } from "@/lib/rate-limit/transport-errors";
-import { DEFAULT_SHORT_BRASIL_ACCOUNT_ID } from "@/lib/provider-accounts.server";
+import { platformSmsDefaultIdSync } from "@/lib/provider-accounts.server";
 
 export const SMS_PROVIDER_JOB = "sms_provider";
-/** Breaker key of the platform SMS account (the original single row). */
+/** Breaker key of the platform SMS default account (the original single row). */
 export const PLATFORM_SMS_BREAKER_KEY = "sms";
 
-/** Breaker key of the account that sends a house's SMS. */
+/**
+ * Breaker key of the account that sends a house's SMS: 'sms' for the current
+ * platform default (platformSmsDefaultIdSync: Short Brasil or Infobip) and for
+ * no account; 'sms:<id>' for every other account, including the old default
+ * once the super admin moved the route (its own row, so a house overridden to
+ * it never shares the default's state). Callers that need the freshest default
+ * resolve the account first (resolveSmsAccount), which refreshes the id.
+ */
 export function smsBreakerKey(accountId: string | null | undefined): string {
-  return !accountId || accountId === DEFAULT_SHORT_BRASIL_ACCOUNT_ID
+  return !accountId || accountId === platformSmsDefaultIdSync()
     ? PLATFORM_SMS_BREAKER_KEY
     : `sms:${accountId}`;
 }
+
+/**
+ * The account is the platform's SMS default right now (ownerless and the id
+ * platform_channel_defaults 'sms' points to): it alone gets the platform
+ * behavior (global throttle, channel pause, sms_provider heartbeat).
+ */
+export function isPlatformSmsDefaultAccount(account: {
+  id: string;
+  ownerTenantId: string | null;
+}): boolean {
+  return account.ownerTenantId === null && account.id === platformSmsDefaultIdSync();
+}
+
+/** Provider name shown to operators ("Short Brasil" / "Infobip"). */
+export function smsProviderDisplayName(provider: string | null | undefined): string {
+  if (provider === "infobip") return "Infobip";
+  if (provider === "short_brasil" || provider === "short-brasil") return "Short Brasil";
+  return provider ? String(provider) : "provedor";
+}
+
+/**
+ * Alert label of an account (heartbeat/alerts name it instead of "conta <id>"):
+ * "Infobip · Rota principal". Cheap: built from the account the sender already
+ * resolved, no extra lookup.
+ */
+export function smsAccountAlertLabel(account: {
+  provider?: string | null;
+  label?: string | null;
+}): string | null {
+  if (!account.provider && !account.label) return null;
+  const provider = smsProviderDisplayName(account.provider);
+  return account.label ? `${provider} · ${account.label}` : provider;
+}
+
+/** Last known alert label per breaker key (for the reminder alert of acquire). */
+const keyLabels = new Map<string, string>();
 
 const isPlatformKey = (key: string) => key === PLATFORM_SMS_BREAKER_KEY;
 /** Cached state is trusted for this long before a success re-checks the DB. */
@@ -92,6 +140,7 @@ let warnedUnavailable = false;
 /** Test hook. */
 export function __resetSmsBreakerCacheForTests() {
   cache.clear();
+  keyLabels.clear();
   warnedUnavailable = false;
 }
 
@@ -196,9 +245,13 @@ export function reportUnknownSmsProviderRefusal(body: unknown, now = Date.now())
 }
 
 function alertOpen(key: string, snapshot: BreakerSnapshot, firstTime: boolean) {
-  // A house's own account names itself; the platform account keeps the
-  // original text (and alone drives the sms_provider heartbeat).
-  const account = isPlatformKey(key) ? "" : ` (conta ${key.slice("sms:".length)})`;
+  // Any other account names itself (provider · label when known, else its id);
+  // the platform default keeps the original text (and alone drives the
+  // sms_provider heartbeat).
+  const label = keyLabels.get(key);
+  const account = isPlatformKey(key)
+    ? ""
+    : ` (conta ${label ?? key.slice("sms:".length)})`;
   captureServerMessage(
     firstTime
       ? `Envio de SMS suspenso${account}: provedor recusou a conta (${describeBreakerReason(snapshot.reason)})`
@@ -212,6 +265,7 @@ function alertOpen(key: string, snapshot: BreakerSnapshot, firstTime: boolean) {
         breaker_key: key,
       },
       extra: {
+        account: label ?? null,
         since: snapshot.since,
         retry_at: snapshot.retryAt,
         last_error: snapshot.lastError?.slice(0, 300) ?? null,
@@ -233,8 +287,11 @@ export async function reportSmsProviderAccountFailure(args: {
   sendStartedAt: Date;
   /** smsBreakerKey of the account that sent; default: the platform account. */
   key?: string;
+  /** smsAccountAlertLabel of the account that sent (names it in the alert). */
+  accountLabel?: string | null;
 }): Promise<BreakerSnapshot> {
   const key = args.key ?? PLATFORM_SMS_BREAKER_KEY;
+  if (args.accountLabel) keyLabels.set(key, args.accountLabel);
   try {
     const { data, error } = await db().rpc("provider_breaker_report_failure", {
       p_channel: key,
@@ -371,6 +428,38 @@ export async function releaseSmsProbe(
   } catch (error) {
     unavailable("release_probe", error instanceof Error ? error.message : String(error));
   }
+}
+
+/**
+ * Closes the platform breaker ('sms') right away. Called by the super admin's
+ * SMS route switch (platform_channel_defaults 'sms'): the new default account
+ * must not inherit the old one's open state (the old account, if a house still
+ * uses it, now has its own 'sms:<id>' row). Throws on a DB error so the
+ * caller can report it; a missing row is fine (nothing to close).
+ */
+export async function resetPlatformSmsBreaker(): Promise<void> {
+  const now = new Date().toISOString();
+  const { error } = await (supabaseAdmin as any) // eslint-disable-line @typescript-eslint/no-explicit-any
+    .from("provider_circuit_breakers")
+    .update({
+      state: "closed",
+      open_count: 0,
+      backoff_until: null,
+      first_opened_at: null,
+      opened_at: null,
+      reason: null,
+      probe_holder: null,
+      probe_started_at: null,
+      last_alert_at: null,
+      closed_at: now,
+      updated_at: now,
+    })
+    .eq("channel", PLATFORM_SMS_BREAKER_KEY)
+    .neq("state", "closed");
+  if (error) throw new Error(`Falha ao fechar o disjuntor de SMS da plataforma: ${error.message}`);
+  remember(PLATFORM_SMS_BREAKER_KEY, CLOSED);
+  keyLabels.delete(PLATFORM_SMS_BREAKER_KEY);
+  void pingHeartbeat(SMS_PROVIDER_JOB, true);
 }
 
 function brtTime(iso: string | null): string {

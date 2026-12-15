@@ -48,6 +48,7 @@ beforeEach(() => {
         provider: "infobip",
         provider_message_id: "key-1",
         idempotency_key: "key-1",
+        status: "sent",
         delivery_status: "sent",
       },
       {
@@ -55,6 +56,7 @@ beforeEach(() => {
         provider: "infobip",
         provider_message_id: "key-2",
         idempotency_key: "key-2",
+        status: "sent",
         delivery_status: "sent",
       },
     );
@@ -88,7 +90,12 @@ describe("Infobip SMS delivery reports", () => {
       ],
     });
 
-    expect(result).toEqual({ received: 3, matched: 2, ignored: 0 });
+    expect(result).toEqual({
+      received: 3,
+      matched: 2,
+      ignored: 0,
+      unmatchedMessageIds: ["key-unknown"],
+    });
     const logs = fake.db.rows("sms_send_logs");
     expect(logs.find((l) => l.id === "log-1")).toMatchObject({
       delivery_status: "delivered",
@@ -121,6 +128,7 @@ describe("Infobip SMS delivery reports", () => {
           provider_message_id: "key-a",
           idempotency_key: "key-a",
           provider_account_id: OWN_A,
+          status: "sent",
           delivery_status: "sent",
         },
         {
@@ -128,6 +136,7 @@ describe("Infobip SMS delivery reports", () => {
           provider_message_id: "key-b",
           idempotency_key: "key-b",
           provider_account_id: OWN_B,
+          status: "sent",
           delivery_status: "sent",
         },
       );
@@ -141,7 +150,7 @@ describe("Infobip SMS delivery reports", () => {
 
     it("the global token never touches an owned account's send", async () => {
       const result = await apply({ results: [report("key-a", delivered)] }, PLATFORM_SCOPE);
-      expect(result).toEqual({ received: 1, matched: 0, ignored: 1 });
+      expect(result).toEqual({ received: 1, matched: 0, ignored: 1, unmatchedMessageIds: [] });
       expect(log("log-a").delivery_status).toBe("sent");
       expect(link("ld-a").delivery_status).toBe("sent");
     });
@@ -151,7 +160,7 @@ describe("Infobip SMS delivery reports", () => {
         { results: [report("key-b", delivered), report("key-1", delivered), report("key-x", delivered)] },
         accountScope(OWN_A),
       );
-      expect(result).toEqual({ received: 3, matched: 0, ignored: 3 });
+      expect(result).toEqual({ received: 3, matched: 0, ignored: 3, unmatchedMessageIds: [] });
       expect(log("log-b").delivery_status).toBe("sent");
       expect(log("log-1").delivery_status).toBe("sent");
       expect(link("ld-b").delivery_status).toBe("sent");
@@ -160,7 +169,7 @@ describe("Infobip SMS delivery reports", () => {
 
     it("account A's token applies to account A's send", async () => {
       const result = await apply({ results: [report("key-a", delivered)] }, accountScope(OWN_A));
-      expect(result).toEqual({ received: 1, matched: 1, ignored: 0 });
+      expect(result).toEqual({ received: 1, matched: 1, ignored: 0, unmatchedMessageIds: [] });
       expect(log("log-a").delivery_status).toBe("delivered");
       expect(link("ld-a").delivery_status).toBe("delivered");
     });
@@ -187,6 +196,58 @@ describe("Infobip SMS delivery reports", () => {
         );
       }
       for (const id of ["ld-a", "ld-b", "ld-1", "ld-2"]) expect(link(id).delivery_status).toBe("sent");
+    });
+  });
+
+  describe("several rows of one delivery (refunded attempts + the accepted one)", () => {
+    const delivered = { groupId: 3, groupName: "DELIVERED" };
+    beforeEach(() => {
+      fake.db.rows("sms_send_logs").push(
+        {
+          id: "log-k-old",
+          provider_message_id: "key-k",
+          idempotency_key: "key-k",
+          status: "error",
+          billed_units: 0,
+          delivery_status: "failed",
+          created_at: "2026-12-14T10:00:00.000Z",
+        },
+        {
+          id: "log-k-new",
+          provider_message_id: "key-k",
+          idempotency_key: "key-k",
+          status: "sent",
+          billed_units: 1,
+          delivery_status: "sent",
+          created_at: "2026-12-14T10:05:00.000Z",
+        },
+      );
+    });
+    const log = (id: string) => fake.db.rows("sms_send_logs").find((l) => l.id === id)!;
+
+    it("updates only the latest accepted row, never the refunded one", async () => {
+      const result = await applyInfobipSmsReports({ results: [report("key-k", delivered)] });
+      expect(result).toEqual({ received: 1, matched: 1, ignored: 0, unmatchedMessageIds: [] });
+      expect(log("log-k-new").delivery_status).toBe("delivered");
+      expect(log("log-k-old")).toMatchObject({ status: "error", delivery_status: "failed" });
+    });
+
+    it("of two accepted rows only the most recent is updated", async () => {
+      log("log-k-old").status = "sent";
+      log("log-k-old").delivery_status = "sent";
+      await applyInfobipSmsReports({ results: [report("key-k", delivered)] });
+      expect(log("log-k-new").delivery_status).toBe("delivered");
+      expect(log("log-k-old").delivery_status).toBe("sent");
+    });
+
+    it("a delivery whose rows were all refunded is ignored (never flipped to delivered, never an orphan)", async () => {
+      log("log-k-new").status = "error";
+      log("log-k-new").billed_units = 0;
+      log("log-k-new").delivery_status = "failed";
+      const result = await applyInfobipSmsReports({ results: [report("key-k", delivered)] });
+      expect(result).toEqual({ received: 1, matched: 0, ignored: 1, unmatchedMessageIds: [] });
+      expect(log("log-k-new").delivery_status).toBe("failed");
+      expect(log("log-k-old").delivery_status).toBe("failed");
     });
   });
 });

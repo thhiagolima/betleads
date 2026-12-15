@@ -10,6 +10,9 @@ const state = vi.hoisted(() => ({
   smsLogs: [] as Row[],
   ledger: [] as Row[],
   failNextLogInsert: false,
+  providerAccounts: [] as Row[],
+  overrides: [] as Row[],
+  defaults: [] as Row[],
 }));
 
 vi.mock("@/integrations/supabase/client.server", () => {
@@ -20,9 +23,9 @@ vi.mock("@/integrations/supabase/client.server", () => {
     link_dispatches: () => [],
     // No house-owned accounts: the provider-account snapshot loads empty
     // (without it a house send fails closed, I2).
-    provider_accounts: () => [],
-    tenant_channel_providers: () => [],
-    platform_channel_defaults: () => [],
+    provider_accounts: () => state.providerAccounts,
+    tenant_channel_providers: () => state.overrides,
+    platform_channel_defaults: () => state.defaults,
     tenant_channel_account_options: () => [],
   };
   function from(table: string) {
@@ -125,6 +128,9 @@ vi.mock("@/lib/tenant-access.server", () => ({
   resolveOperationalTenantId: vi.fn(),
 }));
 vi.mock("./consent.server", () => ({ isChannelRevoked: vi.fn(async () => false) }));
+vi.mock("./dispatch-pause-insufficient.server", () => ({
+  pauseChannelForInsufficientFunds: vi.fn(async () => undefined),
+}));
 vi.mock("./tenant-channels.server", () => ({ isChannelEnabled: vi.fn(async () => true) }));
 vi.mock("./shortio.server", () => ({
   prepareTrackedText: vi.fn(async (content: string) => ({ content, links: [] })),
@@ -133,6 +139,11 @@ vi.mock("./shortio.server", () => ({
 }));
 
 import { isChannelEnabled } from "./tenant-channels.server";
+import { pauseChannelForInsufficientFunds } from "./dispatch-pause-insufficient.server";
+import {
+  __resetProviderAccountsCacheForTests,
+  DEFAULT_INFOBIP_ACCOUNT_ID,
+} from "./provider-accounts.server";
 import {
   reserveSmsCreditForDelivery,
   sendSmsInternal,
@@ -173,6 +184,11 @@ describe("SMS delivery idempotency (ENV-02)", () => {
     state.smsLogs.length = 0;
     state.ledger.length = 0;
     state.failNextLogInsert = false;
+    state.providerAccounts.length = 0;
+    state.overrides.length = 0;
+    state.defaults.length = 0;
+    __resetProviderAccountsCacheForTests();
+    vi.mocked(pauseChannelForInsufficientFunds).mockClear();
     process.env.SHORTCODE_SMS_TOKEN = "test-token";
     vi.spyOn(console, "info").mockImplementation(() => undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -390,5 +406,114 @@ describe("SMS delivery idempotency (ENV-02)", () => {
     expect(isChannelEnabled).toHaveBeenCalledWith(TENANT, "sms");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(state.ledger).toHaveLength(0);
+  });
+
+  describe("Infobip as the SMS route", () => {
+    const infobipRow = {
+      id: DEFAULT_INFOBIP_ACCOUNT_ID,
+      provider: "infobip",
+      label: "Infobip (padrão)",
+      channels: ["sms", "email", "voice"],
+      credentials_source: "env",
+      credentials_encrypted: null,
+      config: {},
+      status: "active",
+      owner_tenant_id: null,
+      disabled_reason: null,
+    };
+    /** Platform default = Infobip (super admin switched the route). */
+    const infobipIsDefault = () => {
+      state.providerAccounts.push(infobipRow);
+      state.defaults.push({ channel: "sms", provider_account_id: DEFAULT_INFOBIP_ACCOUNT_ID });
+    };
+    const noCredits = () =>
+      vi.fn(async () =>
+        Response.json({
+          messages: [
+            {
+              messageId: KEY,
+              status: { groupId: 5, groupName: "REJECTED", name: "REJECTED_NOT_ENOUGH_CREDITS" },
+            },
+          ],
+        }),
+      );
+    beforeEach(() => {
+      vi.stubEnv("INFOBIP_BASE_URL", "https://api.infobip.test");
+      vi.stubEnv("INFOBIP_API_KEY", "ib-key");
+    });
+
+    it("a timeout stays charged, keeps our key as the Infobip id and is never resent", async () => {
+      infobipIsDefault();
+      const fetchMock = vi.fn(async () => {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+        });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const first = await send();
+      expect(first).toMatchObject({ ok: false, status: 0, errorKind: "outcome_unknown", provider: "infobip" });
+
+      expect(String((fetchMock.mock.calls[0] as unknown[] | undefined)?.[0])).toBe(
+        "https://api.infobip.test/sms/2/text/advanced",
+      );
+      expect(charged()).toBe(1);
+      expect(state.smsLogs).toHaveLength(1);
+      expect(state.smsLogs[0]).toMatchObject({
+        provider: "infobip",
+        status: "sent",
+        error: null,
+        idempotency_key: KEY,
+        // The late delivery report finds the row by it.
+        provider_message_id: KEY,
+      });
+      expect(state.smsLogs[0].provider_response).toMatchObject({
+        outcome_unknown: true,
+        credit_reserved: true,
+      });
+
+      const retry = await send();
+      expect(retry).toMatchObject({ ok: true, alreadySent: true, provider: "infobip" });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(charged()).toBe(1);
+    });
+
+    it("an accepted send reports its provider (journey/run labels)", async () => {
+      infobipIsDefault();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({ messages: [{ messageId: KEY, status: { groupId: 1, groupName: "PENDING" } }] }),
+        ),
+      );
+      expect(await send()).toMatchObject({ ok: true, provider: "infobip" });
+      expect(state.smsLogs[0]).toMatchObject({ provider: "infobip", provider_message_id: KEY });
+    });
+
+    it("no credits on the PLATFORM default pauses the SMS channel, naming Infobip", async () => {
+      infobipIsDefault();
+      vi.stubGlobal("fetch", noCredits());
+      const r = await send();
+      expect(r).toMatchObject({ ok: false, errorKind: "provider_account" });
+      expect(pauseChannelForInsufficientFunds).toHaveBeenCalledWith(
+        "sms",
+        expect.stringContaining("Infobip"),
+        "Infobip",
+      );
+      expect(charged()).toBe(0);
+    });
+
+    it("no credits on an Infobip account that is NOT the default never pauses the channel", async () => {
+      // Default stays Short Brasil; only this house is routed to Infobip.
+      state.providerAccounts.push(infobipRow);
+      state.overrides.push({
+        tenant_id: TENANT,
+        channel: "sms",
+        provider_account_id: DEFAULT_INFOBIP_ACCOUNT_ID,
+      });
+      vi.stubGlobal("fetch", noCredits());
+      const r = await send();
+      expect(r).toMatchObject({ ok: false, errorKind: "provider_account" });
+      expect(pauseChannelForInsufficientFunds).not.toHaveBeenCalled();
+    });
   });
 });

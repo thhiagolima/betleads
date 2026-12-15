@@ -9,11 +9,17 @@
 // rows a report may touch: an account token only its own sends, the global
 // token never a house-owned account's send. A report for a row outside the
 // scope is acknowledged and ignored.
+//
+// The message id is our delivery key, and a delivery may have several rows
+// (earlier attempts refunded as 'error', a timeout logged 'sent'): only the
+// LATEST accepted row is updated, like the Short Brasil webhook does by
+// parceiroId. A refunded ('error') row is never turned into delivered.
 
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Json } from "@/integrations/supabase/types";
 import { likeKeyPrefixPattern } from "./sql-like";
 import { scopeAllowsRow, type CallbackScope } from "./provider-callback-tokens.server";
+import { ACCEPTED_SMS_STATUSES } from "./campaign-recipients.server";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -54,21 +60,30 @@ async function applyReport(report: JsonRecord, filter: ReportFilter): Promise<Re
 
   const { data: candidates, error: lookupError } = await supabaseAdmin
     .from("sms_send_logs")
-    .select("id, provider_account_id, idempotency_key")
+    .select("id, provider_account_id, idempotency_key, status, created_at")
     .eq("provider_message_id", messageId);
   if (lookupError) throw new Error(lookupError.message);
   const rows = (candidates ?? []) as Array<{
     id: string;
     provider_account_id: string | null;
     idempotency_key?: string | null;
+    status?: string | null;
+    created_at?: string | null;
   }>;
-  const allowedRows = rows.filter((row) =>
+  const scopedRows = rows.filter((row) =>
     scopeAllowsRow(filter.scope, row.provider_account_id ?? null, filter.ownedAccountIds),
   );
-  const allowedIds = allowedRows.map((row) => row.id);
-  if (rows.length > 0 && allowedIds.length === 0) return "ignored";
+  if (rows.length > 0 && scopedRows.length === 0) return "ignored";
   // An account token never touches anything it cannot tie to its own send.
-  if (allowedIds.length === 0 && filter.scope.kind === "account") return "ignored";
+  if (scopedRows.length === 0 && filter.scope.kind === "account") return "ignored";
+  // Our send, but every row of it was refunded ('error'): nothing to update,
+  // never an orphan either (no route-probe fallback for it).
+  const latestAccepted = scopedRows
+    .filter((row) => ACCEPTED_SMS_STATUSES.includes(String(row.status ?? "")))
+    .sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))[0];
+  if (scopedRows.length > 0 && !latestAccepted) return "ignored";
+  const allowedRows = latestAccepted ? [latestAccepted] : [];
+  const allowedIds = allowedRows.map((row) => row.id);
 
   const deliveryStatus = infobipSmsDeliveryStatus(report);
   const status = asRecord(report.status);
@@ -126,21 +141,41 @@ async function applyReport(report: JsonRecord, filter: ReportFilter): Promise<Re
   return matched ? "matched" : "unmatched";
 }
 
+export type InfobipSmsReportsResult = {
+  /** Reports in the body. */
+  received: number;
+  /** Reports that updated a send log row. */
+  matched: number;
+  /** Reports outside the callback's scope, or for a send that was refunded. */
+  ignored: number;
+  /**
+   * messageIds of the reports that matched no send log row (and were not
+   * ignored): e.g. the route probe's control SMS, which is not in
+   * sms_send_logs. The route may try another matcher for them.
+   */
+  unmatchedMessageIds: string[];
+};
+
 /** Applies every report of one callback body, within the callback's scope. */
 export async function applyInfobipSmsReports(
   body: unknown,
   filter: ReportFilter,
-): Promise<{ received: number; matched: number; ignored: number }> {
+): Promise<InfobipSmsReportsResult> {
   const results = asRecord(body)?.results;
   const reports = (Array.isArray(results) ? results : Array.isArray(body) ? body : [body])
     .map(asRecord)
     .filter((r): r is JsonRecord => r !== null);
   let matched = 0;
   let ignored = 0;
+  const unmatchedMessageIds: string[] = [];
   for (const report of reports) {
     const outcome = await applyReport(report, filter);
     if (outcome === "matched") matched++;
     else if (outcome === "ignored") ignored++;
+    else {
+      const messageId = str(report.messageId);
+      if (messageId) unmatchedMessageIds.push(messageId);
+    }
   }
-  return { received: reports.length, matched, ignored };
+  return { received: reports.length, matched, ignored, unmatchedMessageIds };
 }

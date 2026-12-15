@@ -39,6 +39,7 @@ import {
   classifyProviderFailure,
 } from "./rate-limit/provider-errors.server";
 import { PLATFORM_SMS_BREAKER_KEY, breakerRetryAt } from "./sms-provider-breaker.server";
+import { platformSmsProviderLabel } from "./sms-provider-label.server";
 import { SmsAccountGates } from "./sms-account-gates.server";
 import { resolveDispatchWorkerConfig } from "./rate-limit/worker-config";
 import { brtDayStart } from "./tz";
@@ -960,7 +961,8 @@ async function deliverStep(
     if (!result.ok) throw smsSendError(result);
     await finishExecution(run.id, {
       status: "sent",
-      provider: "short-brasil",
+      // The account that sent (the platform route may be Short Brasil or Infobip).
+      provider: result.provider ?? (await platformSmsProviderLabel()),
       provider_response: variants.length > 1 ? { ...result, variant_index: variantIndex } : result,
     });
   } else if (step.step_type === "email") {

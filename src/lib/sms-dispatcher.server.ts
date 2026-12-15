@@ -49,6 +49,11 @@ import {
   type SmsCampaignRow,
 } from "./sms-campaign-dispatch.server";
 import { PLATFORM_SMS_BREAKER_KEY, smsBreakerKey } from "./sms-provider-breaker.server";
+import {
+  platformSmsProviderLabel,
+  runSmsProviderLabel,
+  type SmsProviderLabel,
+} from "./sms-provider-label.server";
 import { SmsAccountGates } from "./sms-account-gates.server";
 import { isChannelEnabled } from "./tenant-channels.server";
 import {
@@ -202,7 +207,7 @@ export async function runSmsDispatcher({ limit = 30 }: { limit?: number } = {}) 
       channel,
       queue_before: queueBefore,
       stop_reason: "paused",
-      provider: "short-brasil",
+      provider: await platformSmsProviderLabel(),
     });
     return { processed: 0, paused: true };
   }
@@ -218,7 +223,7 @@ export async function runSmsDispatcher({ limit = 30 }: { limit?: number } = {}) 
       queue_before: queueBefore,
       stop_reason: "rate_limited",
       target_rate: rate?.target_per_minute ?? null,
-      provider: "short-brasil",
+      provider: await platformSmsProviderLabel(),
       last_provider_error: rate?.last_provider_error ?? null,
     });
     return { processed: 0, throttled: true };
@@ -263,7 +268,7 @@ async function runSmsFlowBatch({
       channel,
       queue_before: queueBefore,
       stop_reason: `claim_error: ${claimErr.message.slice(0, 200)}`,
-      provider: "short-brasil",
+      provider: await platformSmsProviderLabel(),
     });
     return { processed: 0, error: claimErr.message };
   }
@@ -276,7 +281,7 @@ async function runSmsFlowBatch({
       claimed: 0,
       stop_reason: "queue_empty",
       target_rate: rate?.target_per_minute ?? null,
-      provider: "short-brasil",
+      provider: await platformSmsProviderLabel(),
     });
     return { processed: 0 };
   }
@@ -509,7 +514,7 @@ async function runSmsFlowBatch({
       claimed: all.length,
       stop_reason: "nothing_to_send",
       target_rate: rate?.target_per_minute ?? null,
-      provider: "short-brasil",
+      provider: await platformSmsProviderLabel(),
     });
     return { processed: 0 };
   }
@@ -593,7 +598,7 @@ async function runSmsFlowBatch({
       claimed: all.length,
       stop_reason: "throttled_by_minute_cap",
       target_rate: rate?.target_per_minute ?? null,
-      provider: "short-brasil",
+      provider: await platformSmsProviderLabel(),
     });
     return { processed: 0, throttled: true };
   }
@@ -623,6 +628,8 @@ async function runSmsFlowBatch({
   let rescheduled = 0;
   let rateLimited = 0;
   let lastProviderError: string | null = null;
+  /** Provider of each send of this run (labels the run). */
+  const sentVia: Array<SmsProviderLabel | null | undefined> = [];
   let providerDown = false;
   const holdLead = (leadId: string, nextRunAt?: string) =>
     supabaseAdmin
@@ -706,7 +713,14 @@ async function runSmsFlowBatch({
       tenantId: item.lead.tenant_id,
       linkTrackingEnabled: item.step.track_links !== false,
     });
-    if (r.ok) {
+    // Timeout/reset after the request left (any provider): logged as sent and
+    // charged by sendSmsInternal, so the lead moves on like a sent one. Flows
+    // have no delivery key: resending would send the SMS a second time
+    // (Short Brasil and Infobip do not dedupe).
+    const sentWithoutAnswer =
+      !r.ok && (r as { errorKind?: unknown }).errorKind === "outcome_unknown";
+    sentVia.push((r as { provider?: SmsProviderLabel | null }).provider);
+    if (r.ok || sentWithoutAnswer) {
       const nextIdx = item.lead.current_step_index + 1;
       await supabaseAdmin
         .from("sms_flow_leads")
@@ -805,10 +819,15 @@ async function runSmsFlowBatch({
         await registerThrottle("sms", 600, `auth_error_${status}: ${lastProviderError}`);
       }
 
-      // Sem saldo na Short Brasil: pausa o canal de SMS pra todos os tenants
-      // e reagenda o lead. Sem isso, o motor queimaria toda a fila como "failed".
+      // Sem saldo na conta padrão da plataforma (Short Brasil ou Infobip):
+      // pausa o canal de SMS pra todos os tenants e reagenda o lead. Sem isso,
+      // o motor queimaria toda a fila como "failed".
       if (insufficient && platformAccount) {
-        await pauseChannelForInsufficientFunds("sms", lastProviderError);
+        await pauseChannelForInsufficientFunds(
+          "sms",
+          lastProviderError,
+          (r as { provider?: string | null }).provider === "infobip" ? "Infobip" : "Short Brasil",
+        );
         await registerThrottle("sms", 1800, `insufficient_funds: ${lastProviderError}`);
       }
 
@@ -872,7 +891,7 @@ async function runSmsFlowBatch({
       : rateLimited > 0
         ? "provider_rate_limited"
         : "ok",
-    provider: "short-brasil",
+    provider: await runSmsProviderLabel(sentVia),
     last_provider_error: lastProviderError,
   });
   return {
@@ -1163,7 +1182,7 @@ export async function runScheduledSmsCampaigns({ limit = 20 }: { limit?: number 
     console.error("[sms-campaigns] claim falhou", claimErr);
     const failedRun = await startJobRun(SMS_CAMPAIGN_JOB, { channel: "sms", kind: "campaign" });
     await failedRun.fail(new Error(`claim_due_sms_campaigns: ${claimErr.message}`), {
-      provider: "short-brasil",
+      provider: await platformSmsProviderLabel(),
     });
     return { processed: 0, error: claimErr.message };
   }
@@ -1176,7 +1195,7 @@ export async function runScheduledSmsCampaigns({ limit = 20 }: { limit?: number 
   const run = await startJobRun(SMS_CAMPAIGN_JOB, {
     channel: "sms",
     kind: "campaign",
-    provider: "short-brasil",
+    provider: await platformSmsProviderLabel(),
   });
   run.progress({ queue_before: campaigns.length, claimed: campaigns.length });
   try {

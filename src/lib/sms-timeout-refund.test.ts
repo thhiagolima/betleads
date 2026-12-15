@@ -20,7 +20,12 @@ const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
 
 let wallet: ReturnType<typeof installCreditLedger>;
 
-function timedOut(id: string, createdAt: string, providerMessageId: string | null = null) {
+function timedOut(
+  id: string,
+  createdAt: string,
+  providerMessageId: string | null = null,
+  extra: Record<string, unknown> = {},
+) {
   const reference = `delivery:${id}`;
   fake.db.rows("wallet_ledger").push({
     tenant_id: TENANT,
@@ -39,6 +44,7 @@ function timedOut(id: string, createdAt: string, providerMessageId: string | nul
     billed_units: 1,
     created_at: createdAt,
     provider_response: { billing_reference_id: reference, credit_reserved: true, outcome_unknown: true },
+    ...extra,
   });
 }
 
@@ -69,5 +75,26 @@ describe("refundTimedOutSmsWithoutProviderId", () => {
     await refundTimedOutSmsWithoutProviderId({ now: NOW });
     expect(await refundTimedOutSmsWithoutProviderId({ now: NOW })).toEqual({ refunded: 0 });
     expect(wallet.charged()).toBe(0);
+  });
+
+  it("Infobip: the id is ours, so the proof is a delivery report; none in 24 h -> refunded", async () => {
+    const infobip = (id: string, createdAt: string, lastCallback: unknown = null) =>
+      timedOut(id, createdAt, id, { provider: "infobip", last_callback: lastCallback });
+    infobip("ib-old-no-report", hoursAgo(SMS_TIMEOUT_ID_WAIT_HOURS + 1));
+    infobip("ib-old-reported", hoursAgo(SMS_TIMEOUT_ID_WAIT_HOURS + 1), {
+      status: { groupName: "UNDELIVERABLE" },
+    });
+    infobip("ib-recent", hoursAgo(1));
+
+    const result = await refundTimedOutSmsWithoutProviderId({ now: NOW });
+
+    expect(result).toEqual({ refunded: 1 });
+    expect(log("ib-old-no-report")).toMatchObject({ status: "error", billed_units: 0 });
+    expect(log("ib-old-no-report").error).toMatch(/Infobip/);
+    // Its own id stays (a very late report finds the row, never flips it back).
+    expect(log("ib-old-no-report").provider_message_id).toBe("ib-old-no-report");
+    expect(log("ib-old-reported")).toMatchObject({ status: "sent", billed_units: 1 });
+    expect(log("ib-recent")).toMatchObject({ status: "sent", billed_units: 1 });
+    expect(wallet.charged()).toBe(2);
   });
 });

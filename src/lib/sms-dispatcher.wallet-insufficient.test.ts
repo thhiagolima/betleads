@@ -96,7 +96,7 @@ vi.mock("./dispatch-pause-insufficient.server", async (importOriginal) => ({
 import { runSmsDispatcher } from "./sms-dispatcher.server";
 import { sendSmsInternal } from "./sms.functions";
 import { pauseChannelForInsufficientFunds } from "./dispatch-pause-insufficient.server";
-import { registerThrottle } from "./dispatch-rate.server";
+import { recordRun, registerThrottle } from "./dispatch-rate.server";
 import { notifyNoBalance } from "./billing/wallet-alerts.server";
 import { notifyExpertCapReached } from "./billing/expert-cap-alerts.server";
 
@@ -225,6 +225,33 @@ describe("SMS flow dispatcher — wallet refusal stays per-house (PG3 Task 1)", 
     expect(leadById("lead-a")).toMatchObject({ current_step_index: 0, attempts: 0 });
   });
 
+  it("a timeout after the request left (Infobip or Short Brasil) moves the lead on and is never resent", async () => {
+    seedTwoLeads();
+    vi.mocked(sendSmsInternal).mockImplementation(async (args) =>
+      args.tenantId === TENANT_A
+        ? ({
+            ok: false,
+            status: 0,
+            error: "Sem resposta da Infobip: Infobip não respondeu em 15s",
+            temporary: true,
+            errorKind: "outcome_unknown",
+            provider: "infobip",
+          } as any)
+        : ({ ok: true, status: 200, response: "{}", provider: "infobip" } as any),
+    );
+    const result = await runSmsDispatcher({ limit: 10 });
+    expect(result).toMatchObject({ processed: 2, rescheduled: 0, errors: 0 });
+    // Same as a sent one: next step, attempts untouched, no retry scheduled.
+    expect(leadById("lead-a")).toMatchObject({ current_step_index: 1, attempts: 0 });
+    expect(pauseChannelForInsufficientFunds).not.toHaveBeenCalled();
+    // The run is labelled with the provider that actually sent.
+    expect(recordRun).toHaveBeenLastCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ provider: "infobip" }),
+    );
+    expect(registerThrottle).not.toHaveBeenCalled();
+  });
+
   it("a real provider 402 (no errorKind) still pauses the channel globally", async () => {
     state.tables = {
       automation_settings: [],
@@ -285,7 +312,11 @@ describe("SMS flow dispatcher — wallet refusal stays per-house (PG3 Task 1)", 
     await runSmsDispatcher({ limit: 10 });
 
     expect(pauseChannelForInsufficientFunds).toHaveBeenCalledTimes(1);
-    expect(pauseChannelForInsufficientFunds).toHaveBeenCalledWith("sms", expect.any(String));
+    expect(pauseChannelForInsufficientFunds).toHaveBeenCalledWith(
+      "sms",
+      expect.any(String),
+      "Short Brasil",
+    );
   });
 });
 
