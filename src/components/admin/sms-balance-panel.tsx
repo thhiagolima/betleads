@@ -31,6 +31,9 @@ import { DataCard } from "@/components/ui-premium/data-card";
 import {
   BALANCE_CHECK_INTERVAL_MINUTES,
   MAX_BALANCE_VIEWERS,
+  estimateNote,
+  formatBalance,
+  statusBalanceText,
   type BalanceCheckResult,
   type BalanceStatus,
   type BalanceUserOption,
@@ -40,12 +43,13 @@ import {
   runSmsBalanceCheckNow,
   saveSmsBalanceSettings,
 } from "@/lib/sms-balance.functions";
+import { asSmsRouteProvider, smsRouteLabel } from "@/lib/sms-route-label";
 
 const OVERVIEW_KEY = ["admin", "sms-balance"] as const;
 
 const RESULT_LABEL: Record<BalanceCheckResult, string> = {
   ok: "Lido",
-  login_failed: "Login recusado",
+  login_failed: "Acesso recusado",
   read_failed: "Saldo não encontrado",
   error: "Erro",
 };
@@ -57,15 +61,13 @@ const TONE_CLASS = {
   muted: "text-muted-foreground",
 } as const;
 
-const sms = (value: number) => `${value.toLocaleString("pt-BR")} SMS`;
-
 function balanceText(status: BalanceStatus): { text: string; tone: keyof typeof TONE_CLASS } {
-  if (status.balance == null) {
+  if (status.balanceAt == null) {
     return status.lastError
       ? { text: `Sem leitura recente: ${status.lastError}`, tone: "bad" }
       : { text: "Sem leitura recente", tone: "muted" };
   }
-  const value = sms(status.balance);
+  const value = statusBalanceText(status);
   if (status.level === "empty") return { text: `${value} (sem saldo)`, tone: "bad" };
   if (status.level === "low") return { text: `${value} (abaixo do limite)`, tone: "warn" };
   return { text: value, tone: "ok" };
@@ -172,7 +174,10 @@ function ViewerPicker({
   );
 }
 
-/** Painel do super admin: saldo da Short Brasil lido do painel, limite do aviso e quem vê a barra. */
+/**
+ * Painel do super admin: saldo da rota de SMS ativa (Short Brasil pelo painel,
+ * Infobip pela API), limite do aviso e quem vê a barra e o chip do header.
+ */
 export function SmsBalancePanel() {
   const fetchOverview = useServerFn(getSmsBalanceOverview);
   const saveFn = useServerFn(saveSmsBalanceSettings);
@@ -223,7 +228,15 @@ export function SmsBalancePanel() {
   const run = useMutation({
     mutationFn: () => runFn(),
     onSuccess: (read) => {
-      if (read.result === "ok") toast.success(`Saldo lido: ${sms(read.shortcodeSms ?? 0)}.`);
+      if (read.result === "ok") {
+        const text = formatBalance({
+          provider: read.provider,
+          sms: read.shortcodeSms,
+          amount: read.amount,
+          currency: read.currency,
+        });
+        toast.success(`Saldo da ${smsRouteLabel(read.provider)} lido: ${text}.`);
+      }
       else toast.error(read.error ?? "Não foi possível ler o saldo.");
       refresh();
     },
@@ -232,11 +245,17 @@ export function SmsBalancePanel() {
 
   const status = data?.status;
   const balance = status ? balanceText(status) : null;
+  const note = status ? estimateNote(status) : null;
+  const routeLabel = data?.route.label ?? "rota de SMS";
+  const description =
+    data?.route.provider === "infobip"
+      ? `A cada ${BALANCE_CHECK_INTERVAL_MINUTES} minutos a plataforma consulta na Infobip o saldo da conta padrão de SMS (rota ativa hoje). A Infobip informa o saldo em dinheiro; a quantidade de SMS é uma estimativa. Com o saldo no limite ou abaixo, aparece uma barra no topo para os super admins e para os usuários listados aqui.`
+      : `A cada ${BALANCE_CHECK_INTERVAL_MINUTES} minutos a plataforma entra no painel da Short Brasil e lê o saldo de SMS da conta padrão (rota ativa hoje). Com o saldo no limite ou abaixo, aparece uma barra no topo para os super admins e para os usuários listados aqui.`;
 
   return (
     <DataCard
-      title="Saldo da Short Brasil"
-      description={`A cada ${BALANCE_CHECK_INTERVAL_MINUTES} minutos a plataforma entra no painel da Short Brasil e lê o saldo de SMS da conta padrão. Com o saldo no limite ou abaixo, aparece uma barra no topo para os super admins e para os usuários listados aqui.`}
+      title={`Saldo da ${routeLabel}`}
+      description={description}
       actions={
         <Button
           size="sm"
@@ -252,11 +271,8 @@ export function SmsBalancePanel() {
     >
       {isError && <p className="text-body text-danger">Não foi possível carregar o saldo.</p>}
       {isLoading && <p className="text-body text-muted-foreground">Carregando…</p>}
-      {data && !data.configured && (
-        <p className="text-body text-danger">
-          O login do painel não está configurado no servidor (SHORT_BRASIL_PAINEL_USUARIO e
-          SHORT_BRASIL_PAINEL_SENHA). Sem ele o saldo não é lido.
-        </p>
+      {data && !data.configured && data.configHint && (
+        <p className="text-body text-danger">{data.configHint}</p>
       )}
 
       {status && balance && (
@@ -275,6 +291,7 @@ export function SmsBalancePanel() {
           </div>
         </dl>
       )}
+      {note && <p className="text-meta text-muted-foreground">{note}</p>}
 
       {data && (
         <div className="grid gap-4 md:grid-cols-[12rem_minmax(0,1fr)_auto] md:items-start">
@@ -325,6 +342,7 @@ export function SmsBalancePanel() {
             <TableHeader>
               <TableRow>
                 <TableHead>Lido em</TableHead>
+                <TableHead>Rota</TableHead>
                 <TableHead>Resultado</TableHead>
                 <TableHead className="text-right">Saldo</TableHead>
               </TableRow>
@@ -333,6 +351,7 @@ export function SmsBalancePanel() {
               {data.recent.map((row) => (
                 <TableRow key={row.checked_at}>
                   <TableCell className="whitespace-nowrap">{formatDateTime(row.checked_at)}</TableCell>
+                  <TableCell className="whitespace-nowrap">{smsRouteLabel(row.provider)}</TableCell>
                   <TableCell>
                     <Badge variant={row.result === "ok" ? "secondary" : "destructive"}>
                       {RESULT_LABEL[row.result]}
@@ -342,7 +361,12 @@ export function SmsBalancePanel() {
                     ) : null}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right tabular-nums">
-                    {row.shortcode_sms != null ? sms(row.shortcode_sms) : "—"}
+                    {formatBalance({
+                      provider: asSmsRouteProvider(row.provider),
+                      sms: row.shortcode_sms,
+                      amount: row.balance_amount == null ? null : Number(row.balance_amount),
+                      currency: row.currency ?? null,
+                    })}
                   </TableCell>
                 </TableRow>
               ))}

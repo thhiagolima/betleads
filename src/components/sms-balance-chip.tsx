@@ -3,7 +3,7 @@ import { MessageSquare } from "lucide-react";
 
 import { formatDateTime } from "@/components/integrations/meta/meta-format";
 import { useSmsBalanceBanner } from "@/components/sms-balance-banner";
-import type { BalanceStatus } from "@/lib/sms-balance";
+import { estimateNote, formatSms, statusBalanceText, type BalanceStatus } from "@/lib/sms-balance";
 import { cn } from "@/lib/utils";
 
 /** Texto, cor e explicação do saldo no header (função pura para teste). */
@@ -12,23 +12,35 @@ export function balanceChip(status: BalanceStatus): {
   tone: "ok" | "low" | "empty" | "unknown";
   title: string;
 } {
-  if (status.balance == null || status.level === "unknown") {
+  const route = status.providerLabel ?? "Short Brasil";
+  if (status.level === "unknown" || (status.balance == null && status.amount == null)) {
     return {
       text: "sem leitura",
       tone: "unknown",
       title: status.lastReadAt
-        ? `Saldo de SMS da Short Brasil sem leitura desde ${formatDateTime(status.lastReadAt)}.`
-        : "Saldo de SMS da Short Brasil sem leitura nas últimas 24 horas.",
+        ? `Saldo de SMS da ${route} sem leitura desde ${formatDateTime(status.lastReadAt)}.`
+        : `Saldo de SMS da ${route} sem leitura nas últimas 24 horas.`,
     };
   }
-  const value = status.balance.toLocaleString("pt-BR");
   const read = status.balanceAt ? `, lido em ${formatDateTime(status.balanceAt)}` : "";
+  const tone = status.level === "empty" ? "empty" : status.level === "low" ? "low" : "ok";
+  const limit = `Lido a cada 15 minutos; avisa com ${formatSms(status.threshold)} ou menos.`;
+  if (status.provider === "infobip") {
+    // Infobip: dinheiro + estimativa em SMS ("R$ 1.180,00 (cerca de 20.000 SMS)").
+    const note = estimateNote(status);
+    return {
+      text: statusBalanceText(status),
+      tone,
+      title:
+        `Saldo da conta padrão da Infobip: ${statusBalanceText(status)}${read}. ${limit}` +
+        (note ? ` ${note}` : ""),
+    };
+  }
+  const value = (status.balance ?? 0).toLocaleString("pt-BR");
   return {
     text: value,
-    tone: status.level === "empty" ? "empty" : status.level === "low" ? "low" : "ok",
-    title:
-      `Saldo de SMS na conta padrão da Short Brasil: ${value} SMS${read}. ` +
-      `Lido a cada 15 minutos; avisa com ${status.threshold.toLocaleString("pt-BR")} SMS ou menos.`,
+    tone,
+    title: `Saldo de SMS na conta padrão da Short Brasil: ${value} SMS${read}. ${limit}`,
   };
 }
 
@@ -40,7 +52,8 @@ const TONE: Record<ReturnType<typeof balanceChip>["tone"], string> = {
 };
 
 /**
- * Saldo de SMS da Short Brasil no header, para o super admin e os usuários
+ * Saldo da rota de SMS ativa (Short Brasil em SMS; Infobip em dinheiro com a
+ * estimativa em SMS) no header, para o super admin e os usuários
  * escolhidos no admin (Canais). Some para os outros.
  */
 export function SmsBalanceChip() {

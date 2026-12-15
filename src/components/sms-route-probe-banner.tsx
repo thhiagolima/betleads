@@ -10,7 +10,7 @@ import { getSmsRouteProbeStatus } from "@/lib/sms-route-probe.functions";
 
 export const SMS_ROUTE_PROBE_STATUS_KEY = ["sms-route-probe-status"] as const;
 
-/** Barra do super admin com o resultado do SMS de controle (sonda da rota Short Brasil). */
+/** Barra do super admin com o resultado do SMS de controle (sonda da rota de SMS ativa). */
 export function SmsRouteProbeBanner() {
   const { isSuperAdmin } = useIsSuperAdmin();
   const fetchStatus = useServerFn(getSmsRouteProbeStatus);
@@ -23,6 +23,7 @@ export function SmsRouteProbeBanner() {
   if (!isSuperAdmin || !data) return null;
   const banners = probeBanners(data);
   if (banners.length === 0) return null;
+  const route = data.providerLabel ?? "Short Brasil";
 
   return (
     <div className="mt-3 space-y-2">
@@ -34,12 +35,12 @@ export function SmsRouteProbeBanner() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
           <div className="leading-snug">
             <p className="font-medium text-danger">
-              Conta da Short Brasil sem saldo: nenhum SMS está saindo
+              Conta da {route} sem saldo: nenhum SMS está saindo
               {data.noBalanceSince ? ` desde ${formatDateTime(data.noBalanceSince)}` : ""}
             </p>
             <p className="text-meta text-foreground/80">
               O SMS de controle enviado a cada 30 minutos foi recusado por falta de saldo. Isso
-              vale para todas as casas que usam a conta padrão. Recarregue a conta na Short Brasil;
+              vale para todas as casas que usam a conta padrão. Recarregue a conta na {route};
               a barra some no próximo teste aceito.{" "}
               <Link to="/admin" hash="canais" className="text-primary hover:underline">
                 Ver testes
@@ -56,11 +57,11 @@ export function SmsRouteProbeBanner() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <div className="leading-snug">
             <p className="font-medium text-warning">
-              Rota de SMS sem confirmação de entrega
+              Rota de SMS ({route}) sem confirmação de entrega
               {data.notDeliveringSince ? ` desde ${formatDateTime(data.notDeliveringSince)}` : ""}
             </p>
             <p className="text-meta text-foreground/80">
-              A Short Brasil aceitou os últimos SMS de controle, mas nenhum foi confirmado como
+              A {route} aceitou os últimos SMS de controle, mas nenhum foi confirmado como
               entregue no celular. Os SMS das casas podem não estar chegando.{" "}
               <Link to="/admin" hash="canais" className="text-primary hover:underline">
                 Ver testes

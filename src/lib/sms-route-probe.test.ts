@@ -53,6 +53,12 @@ describe("classifyProbeSend", () => {
     expect(classifyProbeSend(false, "Short Brasil: erro de autenticacao")).toBe("auth_error");
     expect(classifyProbeSend(false, "Sem resposta do provedor: timeout")).toBe("error");
   });
+
+  it("uses the Infobip account reason", () => {
+    expect(classifyProbeSend(false, "Conta Infobip sem crédito (X)", "no_balance")).toBe("no_balance");
+    expect(classifyProbeSend(false, "A Infobip recusou as credenciais", "auth")).toBe("auth_error");
+    expect(classifyProbeSend(false, "Infobip recusou o SMS: número inválido", null)).toBe("error");
+  });
 });
 
 describe("computeProbeStatus", () => {

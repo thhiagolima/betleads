@@ -60,24 +60,28 @@ beforeEach(async () => {
         id: "log-a",
         provider_message_id: "key-a",
         provider_account_id: OWN_A,
+        status: "sent",
         delivery_status: "sent",
       },
       {
         id: "log-b",
         provider_message_id: "key-b",
         provider_account_id: OWN_B,
+        status: "sent",
         delivery_status: "sent",
       },
       {
         id: "log-p",
         provider_message_id: "key-p",
         provider_account_id: PLATFORM_ACCOUNT,
+        status: "sent",
         delivery_status: "sent",
       },
       {
         id: "log-legacy",
         provider_message_id: "key-l",
         provider_account_id: null,
+        status: "sent",
         delivery_status: "sent",
       },
     );
@@ -128,5 +132,37 @@ describe("Infobip SMS delivery-report route: callback scope", () => {
     expect(status("log-p")).toBe("delivered");
     expect(status("log-legacy")).toBe("delivered");
     expect(lastCallbackAt(fake.db, PLATFORM_ACCOUNT)).toBeNull();
+  });
+});
+
+describe("Infobip SMS delivery-report route: route probe (SMS de controle)", () => {
+  const probe = () => fake.db.rows("sms_route_probes").find((row) => row.id === "probe-1");
+
+  beforeEach(() => {
+    fake.db.rows("sms_route_probes").push({
+      id: "probe-1",
+      provider_message_id: "sms-probe-ABC234-u1",
+      idempotency_key: "sms-probe-ABC234-u1",
+      delivery_status: null,
+    });
+  });
+
+  it("global token: a probe report matches no house send and confirms the probe", async () => {
+    const response = await send("global-sms-token", "sms-probe-ABC234-u1");
+    expect(await response.json()).toMatchObject({ ok: true, matched: 0, probes: 1 });
+    expect(probe()?.delivery_status).toBe("delivered");
+  });
+
+  it("an account token never touches a probe", async () => {
+    const response = await send(tokens.tokenA, "sms-probe-ABC234-u1");
+    expect(await response.json()).toMatchObject({ ok: true, probes: 0 });
+    expect(probe()?.delivery_status).toBeNull();
+  });
+
+  it("a matched house send does not look for probes", async () => {
+    expect(await (await send("global-sms-token", "key-p")).json()).toMatchObject({
+      matched: 1,
+      probes: 0,
+    });
   });
 });

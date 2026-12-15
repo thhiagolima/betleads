@@ -1,7 +1,10 @@
-// Sonda da rota SMS (Short Brasil). Regras puras, sem acesso ao banco: o
-// servidor (sms-route-probe.server.ts) busca as linhas e chama estas funções;
-// o painel e a barra do super admin importam os tipos. Não importar nada
-// `*.server.ts` aqui.
+// Sonda da rota SMS ativa da plataforma (a conta padrão do canal 'sms':
+// Short Brasil ou Infobip). Regras puras, sem acesso ao banco: o servidor
+// (sms-route-probe.server.ts) busca as linhas e chama estas funções; o painel
+// e a barra do super admin importam os tipos. Não importar nada `*.server.ts`
+// aqui.
+
+import { smsRouteLabel, type SmsRouteProvider } from "./sms-route-label";
 
 export const PROBE_INTERVAL_MINUTES = 30;
 export const MAX_PROBE_PHONES = 10;
@@ -14,6 +17,21 @@ export const STALE_AFTER_MS = 2.5 * PROBE_INTERVAL_MINUTES * 60_000;
 
 export type ProbeResult = "accepted" | "no_balance" | "auth_error" | "error";
 
+/**
+ * Começo da chave de idempotência de um SMS de controle enviado pela Infobip
+ * (vai como messageId e callbackData): o callback da Infobip reconhece uma
+ * sonda sem consultar o banco.
+ */
+export const PROBE_KEY_PREFIX = "sms-probe-";
+
+export function probeIdempotencyKey(code: string, uuid: string): string {
+  return `${PROBE_KEY_PREFIX}${code}-${uuid}`;
+}
+
+export function isProbeKey(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith(PROBE_KEY_PREFIX);
+}
+
 export type ProbeRow = {
   round_id: string;
   probe_code: string;
@@ -23,13 +41,24 @@ export type ProbeRow = {
   error: string | null;
   delivery_status: string | null;
   delivered_at: string | null;
+  /** Conta pela qual saiu (sempre gravada). */
+  provider_account_id?: string | null;
+  /** Rota (20261231104200); null = sonda antiga, Short Brasil. */
+  provider?: SmsRouteProvider | null;
 };
+
+/** Rota que o status julga (a conta padrão de SMS de agora). */
+export type ProbeRoute = { provider: SmsRouteProvider; accountId: string | null };
 
 export type ProbeBalance = "ok" | "no_balance" | "unknown";
 export type ProbeDelivery = "delivering" | "not_delivering" | "pending" | "unknown";
 
 export type ProbeStatus = {
   enabled: boolean;
+  /** Rota testada: "short_brasil" ou "infobip". */
+  provider: SmsRouteProvider;
+  /** "Short Brasil" / "Infobip", para os textos. */
+  providerLabel: string;
   lastProbeAt: string | null;
   /** A última rodada é velha demais para valer (robô parado ou sonda desligada). */
   stale: boolean;
@@ -83,19 +112,48 @@ export function probeMessage(code: string, index: number, now: Date): string {
   return template.replace("{code}", code).replace("{hora}", brtTime(now));
 }
 
-/** Resultado do envio a partir do erro resumido do provedor (summarizeProviderError). */
-export function classifyProbeSend(ok: boolean, errorSummary: string | null): ProbeResult {
+/**
+ * Resultado do envio a partir do erro resumido do provedor
+ * (summarizeProviderError na Short Brasil; errorSummary/accountReason na
+ * Infobip).
+ */
+export function classifyProbeSend(
+  ok: boolean,
+  errorSummary: string | null,
+  accountReason?: string | null,
+): ProbeResult {
   if (ok) return "accepted";
+  if (accountReason === "no_balance") return "no_balance";
+  if (accountReason === "auth") return "auth_error";
   const text = (errorSummary ?? "").toLowerCase();
   if (text.includes("saldo insuficiente")) return "no_balance";
   if (text.includes("autenticacao") || text.includes("credenciais")) return "auth_error";
   return "error";
 }
 
-/** `rows` do mais novo para o mais velho. */
-export function computeProbeStatus(rows: ProbeRow[], enabled: boolean, now: Date): ProbeStatus {
+/** A sonda saiu pela rota julgada: pela conta; sem conta, pelo provedor (antiga = Short Brasil). */
+export function probeMatchesRoute(row: ProbeRow, route: ProbeRoute): boolean {
+  if (row.provider_account_id && route.accountId) return row.provider_account_id === route.accountId;
+  return (row.provider ?? "short_brasil") === route.provider;
+}
+
+/**
+ * `rows` do mais novo para o mais velho. Com `route`, só contam as sondas
+ * daquela conta: depois de trocar a rota, o histórico da outra não acende
+ * nem apaga a barra.
+ */
+export function computeProbeStatus(
+  allRows: ProbeRow[],
+  enabled: boolean,
+  now: Date,
+  route?: ProbeRoute,
+): ProbeStatus {
+  const rows = route ? allRows.filter((row) => probeMatchesRoute(row, route)) : allRows;
+  const provider = route?.provider ?? "short_brasil";
   const status: ProbeStatus = {
     enabled,
+    provider,
+    providerLabel: smsRouteLabel(provider),
     lastProbeAt: rows[0]?.sent_at ?? null,
     stale: true,
     balance: "unknown",

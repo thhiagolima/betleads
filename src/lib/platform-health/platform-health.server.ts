@@ -23,6 +23,8 @@ import { assertSuperAdmin, checkBillingHealth } from "@/lib/billing/billing-heal
 import { presetRange } from "@/lib/finance/calc";
 import type { ActivityDayRow, FinanceDayRow } from "@/lib/finance/finance-data.server";
 import { fetchActivityDays, fetchFinanceDays } from "@/lib/finance/finance-data.server";
+import { activeSmsRoute } from "@/lib/sms-route-active.server";
+import { smsRouteLabel } from "@/lib/sms-route-label";
 
 import type { StoredAlert } from "./alert-lifecycle";
 import {
@@ -461,6 +463,11 @@ export async function computePlatformHealth(now: Date): Promise<PlatformHealth> 
   const houseIds = new Set(tenantIds);
   const houseNames = new Map(houseTenants.map((house) => [house.id, house.nome]));
   const range = { from: windows.base.from, to: windows.current.to };
+  // SMS alerts name the active route (Short Brasil or Infobip).
+  const smsRoutePromise = fromSource("sms_route", activeSmsRoute(), {
+    accountId: "",
+    provider: "short_brasil" as const,
+  });
 
   const [
     financeRows,
@@ -574,7 +581,15 @@ export async function computePlatformHealth(now: Date): Promise<PlatformHealth> 
           houseNames,
           now,
         ),
-        ...providerAlerts({ breakers: breakerRows, rateStates: rateRows, shortioRuns }, now),
+        ...providerAlerts(
+          {
+            breakers: breakerRows,
+            rateStates: rateRows,
+            shortioRuns,
+            smsRouteLabel: smsRouteLabel((await smsRoutePromise).provider),
+          },
+          now,
+        ),
         ...runwayAlerts(runwayRows.filter((row) => houseIds.has(row.tenant_id))),
         ...zeroBalanceAlerts(zeroBalanceHouses),
         ...billingAlerts(billingReport),

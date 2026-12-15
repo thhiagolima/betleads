@@ -4,18 +4,18 @@ import { useServerFn } from "@tanstack/react-start";
 import { AlertTriangle } from "lucide-react";
 
 import { formatDateTime } from "@/components/integrations/meta/meta-format";
-import { balanceBanner } from "@/lib/sms-balance";
+import { balanceBanner, estimateNote, formatSms, statusBalanceText } from "@/lib/sms-balance";
 import { getSmsBalanceBanner } from "@/lib/sms-balance.functions";
+import { smsRoutePanelName } from "@/lib/sms-route-label";
 
 export const SMS_BALANCE_BANNER_KEY = ["sms-balance-banner"] as const;
-
-const sms = (value: number) => `${value.toLocaleString("pt-BR")} SMS`;
 
 /**
  * Saldo para quem acompanha (super admin e usuários escolhidos no admin);
  * null para os outros. Barra e header usam a mesma consulta. O painel é lido
  * a cada 15 min pelo cron; a tela pergunta a cada minuto para pegar a leitura
- * nova logo que ela chega.
+ * nova logo que ela chega. O saldo é o da rota de SMS ativa (Short Brasil ou
+ * Infobip).
  */
 export function useSmsBalanceBanner() {
   const fetchBanner = useServerFn(getSmsBalanceBanner);
@@ -28,8 +28,8 @@ export function useSmsBalanceBanner() {
 }
 
 /**
- * Barra com o saldo da conta Short Brasil padrão, lido do painel a cada 15
- * min. Aparece para o super admin e para os usuários escolhidos por ele no
+ * Barra com o saldo da rota de SMS ativa (Short Brasil pelo painel ou Infobip
+ * pela API), lido a cada 15 min. Aparece para o super admin e para os usuários escolhidos por ele no
  * admin (Canais); para os outros o servidor devolve null.
  */
 export function SmsBalanceBanner() {
@@ -39,7 +39,11 @@ export function SmsBalanceBanner() {
   const kind = balanceBanner(status);
   if (!kind) return null;
 
+  const route = status.providerLabel;
+  const panel = smsRoutePanelName(status.provider);
   const readAt = status.balanceAt ? ` (lido em ${formatDateTime(status.balanceAt)})` : "";
+  const balance = statusBalanceText(status);
+  const note = estimateNote(status);
   const details = isSuperAdmin ? (
     <>
       {" "}
@@ -66,11 +70,13 @@ export function SmsBalanceBanner() {
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <div className="leading-snug">
-            <p className="font-medium text-warning">Saldo da Short Brasil sem leitura: o aviso de saldo baixo está parado</p>
+            <p className="font-medium text-warning">
+              Saldo da {route} sem leitura: o aviso de saldo baixo está parado
+            </p>
             <p className="text-meta text-foreground/80">
               {since}
               {cause}. Enquanto não voltar a ler, ninguém é avisado se o saldo acabar. Confira o
-              saldo direto no painel da Short Brasil.{details}
+              saldo direto no {panel}.{details}
             </p>
           </div>
         </div>
@@ -93,13 +99,14 @@ export function SmsBalanceBanner() {
         <div className="leading-snug">
           <p className={`font-medium ${empty ? "text-danger" : "text-warning"}`}>
             {empty
-              ? `Short Brasil sem saldo: nenhum SMS está saindo${status.emptySince ? ` desde ${formatDateTime(status.emptySince)}` : ""}`
-              : `Saldo de SMS acabando: restam ${sms(status.balance ?? 0)} na Short Brasil`}
+              ? `${route} sem saldo: nenhum SMS está saindo${status.emptySince ? ` desde ${formatDateTime(status.emptySince)}` : ""}`
+              : `Saldo de SMS acabando: restam ${balance} na ${route}`}
           </p>
           <p className="text-meta text-foreground/80">
             {empty
-              ? `Saldo da conta: ${sms(status.balance ?? 0)}${readAt}. Os SMS das casas que usam a conta padrão ficam guardados e saem quando o saldo voltar. Recarregue a conta na Short Brasil.`
-              : `O aviso aparece com ${sms(status.threshold)} ou menos${readAt}. Quando zerar, nenhuma casa que usa a conta padrão envia SMS. Recarregue a conta na Short Brasil.`}
+              ? `Saldo da conta: ${balance}${readAt}. Os SMS das casas que usam a conta padrão ficam guardados e saem quando o saldo voltar. Recarregue a conta na ${route}.`
+              : `O aviso aparece com ${formatSms(status.threshold)} ou menos${readAt}. Quando zerar, nenhuma casa que usa a conta padrão envia SMS. Recarregue a conta na ${route}.`}
+            {note ? ` ${note}` : ""}
             {details}
           </p>
         </div>

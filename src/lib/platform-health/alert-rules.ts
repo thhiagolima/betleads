@@ -101,7 +101,8 @@ export const JOB_EXPECTED_PERIOD_S: Record<string, number> = {
 const JOB_LABELS: Record<string, string> = {
   sms_tick: "Disparo de SMS",
   sms_route_probe: "Teste da rota SMS",
-  sms_balance_check: "Leitura do saldo da Short Brasil",
+  // Lê a rota de SMS ativa (Short Brasil ou Infobip).
+  sms_balance_check: "Leitura do saldo da rota de SMS",
   email_tick: "Disparo de e-mail",
 };
 
@@ -344,7 +345,7 @@ export function queueAlerts(
   return alerts;
 }
 
-/** Readable channel label, e.g. "Short Brasil sem saldo: envio de SMS suspenso". */
+/** Readable channel label, e.g. "Infobip sem saldo: envio de SMS suspenso". */
 const CHANNEL_LABELS: Record<string, string> = {
   sms: "SMS",
   email: "e-mail",
@@ -364,20 +365,31 @@ const PROVIDER_LABELS: Record<string, string> = {
   call: "Infobip",
 };
 
-/** Provider behind a channel; an unknown channel is named by its channel label. */
-function providerLabel(channel: string): string {
+/**
+ * Provider behind a channel; an unknown channel is named by its channel
+ * label. SMS follows the platform's active route (Short Brasil or Infobip,
+ * chosen by the super admin) when the caller knows it.
+ */
+function providerLabel(channel: string, smsRouteLabel?: string): string {
+  if (channel === "sms" && smsRouteLabel) return smsRouteLabel;
   return PROVIDER_LABELS[channel] ?? channelLabel(channel);
 }
 
 export function providerAlerts(
-  input: { breakers: BreakerRow[]; rateStates: RateStateRow[]; shortioRuns: ShortioRunRow[] },
+  input: {
+    breakers: BreakerRow[];
+    rateStates: RateStateRow[];
+    shortioRuns: ShortioRunRow[];
+    /** Active SMS route ("Short Brasil" / "Infobip"); omitted = Short Brasil. */
+    smsRouteLabel?: string;
+  },
   now: Date,
 ): PlatformAlert[] {
   const alerts: PlatformAlert[] = [];
 
   for (const breaker of input.breakers) {
     if (breaker.state === "open" || breaker.state === "half_open") {
-      const provider = providerLabel(breaker.channel);
+      const provider = providerLabel(breaker.channel, input.smsRouteLabel);
       const channel = channelLabel(breaker.channel);
       let message: string;
       let severity: AlertSeverity;
@@ -406,7 +418,7 @@ export function providerAlerts(
   for (const rateState of input.rateStates) {
     const backoffUntil = rateState.backoff_until ? new Date(rateState.backoff_until) : null;
     if (backoffUntil && backoffUntil.getTime() > now.getTime() && rateState.last_provider_error) {
-      const provider = providerLabel(rateState.channel);
+      const provider = providerLabel(rateState.channel, input.smsRouteLabel);
       alerts.push({
         key: `provider:rate:${rateState.channel}`,
         kind: "provider",

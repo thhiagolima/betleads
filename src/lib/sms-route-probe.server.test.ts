@@ -10,17 +10,24 @@ vi.mock("@/integrations/supabase/client.server", async () => {
 
 const mocks = vi.hoisted(() => ({
   postShortBrasilSingle: vi.fn(),
+  postInfobipSms: vi.fn(),
+  defaultId: "00000000-0000-4000-a000-00000000a001",
 }));
+
+const INFOBIP_ID = "00000000-0000-4000-a000-00000000a002";
 
 vi.mock("@/lib/provider-accounts.server", () => ({
   DEFAULT_SHORT_BRASIL_ACCOUNT_ID: "00000000-0000-4000-a000-00000000a001",
-  platformDefaultAccountId: vi.fn(async () => "00000000-0000-4000-a000-00000000a001"),
-  loadProviderAccountForAdmin: vi.fn(async (id: string) => ({
-    id,
-    provider: "short_brasil",
-    label: "Short Brasil padrão",
-  })),
+  DEFAULT_INFOBIP_ACCOUNT_ID: "00000000-0000-4000-a000-00000000a002",
+  platformDefaultAccountId: vi.fn(async () => mocks.defaultId),
+  loadProviderAccountForAdmin: vi.fn(async (id: string) =>
+    id === "00000000-0000-4000-a000-00000000a002"
+      ? { id, provider: "infobip", label: "Infobip padrão", baseUrl: "https://x.api.infobip.com", apiKey: "k" }
+      : { id, provider: "short_brasil", label: "Short Brasil padrão" },
+  ),
 }));
+
+vi.mock("@/lib/infobip-sms.server", () => ({ postInfobipSms: mocks.postInfobipSms }));
 
 vi.mock("@/lib/sms.functions", () => ({
   postShortBrasilSingle: mocks.postShortBrasilSingle,
@@ -31,8 +38,12 @@ vi.mock("@/lib/sms.functions", () => ({
 import { createFakeDb } from "@/lib/sms-bulk.test-support";
 
 import {
+  applyInfobipProbeReports,
   applyRouteProbeCallback,
   loadProbeOverview,
+  loadProbeStatus,
+  unmatchedMessageIdsOf,
+  unmatchedReportCount,
   normalizeProbePhones,
   runSmsRouteProbe,
   saveProbeSettings,
@@ -44,6 +55,8 @@ const USER = "00000000-0000-4000-8000-000000000001";
 beforeEach(() => {
   fake.admin.reset();
   mocks.postShortBrasilSingle.mockReset();
+  mocks.postInfobipSms.mockReset();
+  mocks.defaultId = "00000000-0000-4000-a000-00000000a001";
 });
 
 describe("settings", () => {
@@ -169,5 +182,148 @@ describe("loadProbeOverview", () => {
     expect(overview.status.balance).toBe("no_balance");
     expect(overview.recent).toHaveLength(1);
     expect(overview.accountLabel).toBe("Short Brasil padrão");
+  });
+});
+
+describe("rota Infobip", () => {
+  const accepted = (key: string) => ({
+    ok: true,
+    status: 200,
+    body: { messages: [{ messageId: key, status: { groupId: 1, groupName: "PENDING" } }] },
+    idempotencyKey: key,
+    errorKind: null,
+    providerAccountId: INFOBIP_ID,
+    providerMessageId: key,
+    accountReason: null,
+    errorSummary: null,
+  });
+
+  it("com a Infobip como rota o teste sai pela Infobip, com o código na chave", async () => {
+    mocks.defaultId = INFOBIP_ID;
+    await saveProbeSettings({ enabled: true, phones: ["11999998888"] }, USER);
+    mocks.postInfobipSms.mockImplementation(async (_a, _to, _msg, key: string) => accepted(key));
+
+    const result = await runSmsRouteProbe(NOW);
+
+    expect(result).toMatchObject({ sent: 1, results: ["accepted"], provider: "infobip" });
+    expect(mocks.postShortBrasilSingle).not.toHaveBeenCalled();
+    const [account, , , key] = mocks.postInfobipSms.mock.calls[0];
+    expect(account.id).toBe(INFOBIP_ID);
+    const [probe] = fake.admin.rows("sms_route_probes");
+    expect(key).toBe(probe.idempotency_key);
+    expect(String(key)).toMatch(new RegExp(`^sms-probe-${probe.probe_code}-`));
+    expect(probe).toMatchObject({
+      provider: "infobip",
+      provider_account_id: INFOBIP_ID,
+      provider_message_id: key,
+      result: "accepted",
+    });
+  });
+
+  it("sem crédito na Infobip vira sem saldo; chave recusada vira credencial recusada", async () => {
+    mocks.defaultId = INFOBIP_ID;
+    await saveProbeSettings({ enabled: true, phones: ["11999998888", "21988887777"] }, USER);
+    mocks.postInfobipSms
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 200,
+        body: {},
+        accountReason: "no_balance",
+        errorSummary: "Conta Infobip sem crédito (NOT_ENOUGH_CREDITS)",
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        body: {},
+        accountReason: "auth",
+        errorSummary: "A Infobip recusou as credenciais da conta (401)",
+      });
+    const result = await runSmsRouteProbe(NOW);
+    expect(result.results).toEqual(["no_balance", "auth_error"]);
+    const status = await loadProbeStatus(new Date());
+    expect(status.provider).toBe("infobip");
+    expect(status.providerLabel).toBe("Infobip");
+    expect(status.balance).toBe("no_balance");
+  });
+
+  it("depois de trocar a rota, o status só olha as sondas da rota nova", async () => {
+    await saveProbeSettings({ enabled: true, phones: ["11999998888"] }, USER);
+    mocks.postShortBrasilSingle.mockResolvedValue({ ok: false, status: 200, body: { status: 5 } });
+    await runSmsRouteProbe(new Date());
+    expect((await loadProbeStatus(new Date())).balance).toBe("no_balance");
+
+    mocks.defaultId = INFOBIP_ID;
+    const status = await loadProbeStatus(new Date());
+    expect(status.providerLabel).toBe("Infobip");
+    expect(status.balance).toBe("unknown");
+    const overview = await loadProbeOverview(new Date());
+    expect(overview.route).toMatchObject({ provider: "infobip", label: "Infobip" });
+    // O histórico mostra as duas rotas.
+    expect(overview.recent).toHaveLength(1);
+  });
+
+  it("o relatório de entrega da Infobip confirma a sonda pela chave", async () => {
+    fake.admin.rows("sms_route_probes").push({
+      id: "pi",
+      provider_message_id: "sms-probe-ABC234-u1",
+      idempotency_key: "sms-probe-ABC234-u1",
+      delivery_status: null,
+    });
+    const body = {
+      results: [
+        // Envio de uma casa: nunca consultado como sonda.
+        { messageId: "casa-123", status: { groupName: "DELIVERED" } },
+        {
+          messageId: "sms-probe-ABC234-u1",
+          callbackData: "sms-probe-ABC234-u1",
+          doneAt: "2026-12-14T15:01:00.000+0000",
+          status: { groupName: "DELIVERED" },
+        },
+      ],
+    };
+    expect(await applyInfobipProbeReports(body)).toBe(1);
+    expect(fake.admin.rows("sms_route_probes")[0]).toMatchObject({
+      delivery_status: "delivered",
+      delivered_at: "2026-12-14T15:01:00.000Z",
+    });
+
+    await applyInfobipProbeReports({
+      results: [
+        {
+          messageId: "sms-probe-ABC234-u1",
+          status: { groupName: "UNDELIVERABLE", description: "Absent subscriber" },
+        },
+      ],
+    });
+    // Um status final novo (falha) substitui o anterior; só não final não sobrescreve.
+    expect(fake.admin.rows("sms_route_probes")[0].delivery_status).toBe("failed");
+    expect(fake.admin.rows("sms_route_probes")[0].error).toBe("Absent subscriber");
+  });
+
+  it("conta os relatórios que não casaram com envio das casas", () => {
+    expect(unmatchedReportCount({ received: 3, matched: 1, ignored: 1 })).toBe(1);
+    expect(unmatchedReportCount({ received: 2, matched: 2, ignored: 0 })).toBe(0);
+    // Formato desconhecido: tenta as sondas (o prefixo filtra sem banco).
+    expect(unmatchedReportCount(undefined)).toBe(1);
+    // Com a lista dos que não casaram, vale a lista.
+    expect(
+      unmatchedReportCount({ received: 2, matched: 0, ignored: 0, unmatchedMessageIds: [] }),
+    ).toBe(0);
+  });
+
+  it("só aplica os relatórios que não casaram com envio das casas", async () => {
+    fake.admin.rows("sms_route_probes").push({
+      id: "pj",
+      provider_message_id: "sms-probe-XYZ234-u2",
+      idempotency_key: "sms-probe-XYZ234-u2",
+      delivery_status: null,
+    });
+    const body = { results: [{ messageId: "sms-probe-XYZ234-u2", status: { groupName: "DELIVERED" } }] };
+    expect(await applyInfobipProbeReports(body, [])).toBe(0);
+    expect(unmatchedMessageIdsOf({ unmatchedMessageIds: ["sms-probe-XYZ234-u2", 3] })).toEqual([
+      "sms-probe-XYZ234-u2",
+    ]);
+    expect(unmatchedMessageIdsOf({ received: 1 })).toBeNull();
+    expect(await applyInfobipProbeReports(body, ["sms-probe-XYZ234-u2"])).toBe(1);
   });
 });

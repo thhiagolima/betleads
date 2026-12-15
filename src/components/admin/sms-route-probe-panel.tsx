@@ -31,6 +31,7 @@ import {
   runSmsRouteProbeNow,
   saveSmsRouteProbeSettings,
 } from "@/lib/sms-route-probe.functions";
+import { smsRouteLabel } from "@/lib/sms-route-label";
 
 const OVERVIEW_KEY = ["admin", "sms-route-probe"] as const;
 
@@ -85,7 +86,10 @@ const TONE_CLASS = {
   muted: "text-muted-foreground",
 } as const;
 
-/** Painel do super admin: SMS de controle a cada 30 min para medir saldo e entrega da rota. */
+/**
+ * Painel do super admin: SMS de controle a cada 30 min pela rota de SMS ativa
+ * (Short Brasil ou Infobip) para medir saldo e entrega.
+ */
 export function SmsRouteProbePanel() {
   const fetchOverview = useServerFn(getSmsRouteProbeOverview);
   const saveFn = useServerFn(saveSmsRouteProbeSettings);
@@ -130,14 +134,15 @@ export function SmsRouteProbePanel() {
   const run = useMutation({
     mutationFn: () => runFn(),
     onSuccess: (result) => {
+      const route = smsRouteLabel(result.provider ?? data?.route.provider);
       if (result.skipped === "no_phones") {
         toast.error("Cadastre e salve pelo menos um número antes de testar.");
       } else if (result.results.includes("no_balance")) {
-        toast.error("A Short Brasil recusou o SMS: conta sem saldo.");
+        toast.error(`A ${route} recusou o SMS: conta sem saldo.`);
       } else if (result.results.every((r) => r === "accepted")) {
-        toast.success(`SMS de controle aceito para ${result.sent} número(s).`);
+        toast.success(`SMS de controle aceito pela ${route} para ${result.sent} número(s).`);
       } else {
-        toast.error("A Short Brasil recusou o SMS de controle. Veja o erro na tabela.");
+        toast.error(`A ${route} recusou o SMS de controle. Veja o erro na tabela.`);
       }
       refresh();
     },
@@ -147,11 +152,12 @@ export function SmsRouteProbePanel() {
   const status = data?.status;
   const balance = status ? balanceText(status) : null;
   const delivery = status ? deliveryText(status) : null;
+  const routeLabel = data?.route.label ?? "rota de SMS ativa";
 
   return (
     <DataCard
       title="Teste da rota SMS"
-      description={`A cada ${PROBE_INTERVAL_MINUTES} minutos a plataforma manda um SMS de controle pela Short Brasil (texto variado e código único) para os números abaixo. Mostra se a conta tem saldo e se os SMS estão chegando. Não é cobrado de nenhuma casa.`}
+      description={`A cada ${PROBE_INTERVAL_MINUTES} minutos a plataforma manda um SMS de controle pela rota de SMS ativa — hoje a ${routeLabel} — (texto variado e código único) para os números abaixo. Mostra se a conta tem saldo e se os SMS estão chegando. Ao trocar a rota, o teste passa a usar a nova. Não é cobrado de nenhuma casa.`}
       actions={
         <Button
           size="sm"
@@ -183,7 +189,10 @@ export function SmsRouteProbePanel() {
             <dd className="text-body">
               {status.lastProbeAt ? formatDateTime(status.lastProbeAt) : "Nenhum"}
               {data?.accountLabel ? (
-                <span className="text-meta text-muted-foreground"> · conta {data.accountLabel}</span>
+                <span className="text-meta text-muted-foreground">
+                  {" "}
+                  · {routeLabel}, conta {data.accountLabel}
+                </span>
               ) : null}
             </dd>
           </div>
@@ -245,6 +254,7 @@ export function SmsRouteProbePanel() {
             <TableHeader>
               <TableRow>
                 <TableHead>Enviado em</TableHead>
+                <TableHead>Rota</TableHead>
                 <TableHead>Número</TableHead>
                 <TableHead>Código</TableHead>
                 <TableHead>Envio</TableHead>
@@ -255,6 +265,7 @@ export function SmsRouteProbePanel() {
               {data.recent.map((row) => (
                 <TableRow key={row.probe_code}>
                   <TableCell className="whitespace-nowrap">{formatDateTime(row.sent_at)}</TableCell>
+                  <TableCell className="whitespace-nowrap">{smsRouteLabel(row.provider)}</TableCell>
                   <TableCell className="whitespace-nowrap font-mono text-meta">{row.phone}</TableCell>
                   <TableCell className="font-mono text-meta">{row.probe_code}</TableCell>
                   <TableCell>

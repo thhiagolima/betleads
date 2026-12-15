@@ -298,6 +298,23 @@ describe("providerAlerts", () => {
     expect(alerts[0].message).toBe("Short Brasil sem saldo: envio de SMS suspenso");
   });
 
+  it("SMS alerts name the active route (Infobip), e-mail stays Infobip", () => {
+    const breakers: BreakerRow[] = [
+      { channel: "sms", state: "open", reason: "auth", first_opened_at: hoursAgo(1) },
+    ];
+    const rateStates = [
+      { channel: "sms", last_provider_error: "HTTP 500", backoff_until: hoursAgo(-1) },
+    ];
+    const alerts = providerAlerts(
+      { breakers, rateStates, shortioRuns: [], smsRouteLabel: "Infobip" },
+      NOW,
+    );
+    expect(alerts.map((a) => a.message)).toEqual([
+      "Infobip recusando credencial: envio de SMS suspenso",
+      "Infobip: erro no envio de SMS (HTTP 500), em espera (backoff)",
+    ]);
+  });
+
   it("breaker open/half_open with a reason other than auth/no_balance is a warning", () => {
     const breakers: BreakerRow[] = [
       { channel: "email", state: "half_open", reason: "timeout", first_opened_at: hoursAgo(2) },

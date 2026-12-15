@@ -1,29 +1,33 @@
-// Sonda da rota SMS (Short Brasil): a cada 30 min (cron
+// Sonda da rota SMS ativa: a cada 30 min (cron
 // 20261229100100_sms_route_probes_cron.sql) manda um SMS de controle para cada
-// número cadastrado pelo super admin, pela conta Short Brasil padrão da
-// plataforma. A resposta do provedor diz se há saldo; o callback da Short
-// Brasil (sms-webhook.ts → applyRouteProbeCallback) diz se a rota entregou.
+// número cadastrado pelo super admin, pela conta padrão de SMS da plataforma
+// (a rota ativa: Short Brasil ou Infobip — sms-route-active.server.ts). A
+// resposta do provedor diz se há saldo; o callback diz se a rota entregou:
+//   * Short Brasil: sms-webhook.ts → applyRouteProbeCallback;
+//   * Infobip: /api/public/infobip/sms/events → applyInfobipProbeReports (a
+//     chave da sonda, PROBE_KEY_PREFIX + código, vai como messageId).
 // Não cobra nenhuma casa e não grava em sms_send_logs.
 
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { infobipSmsDeliveryStatus } from "@/lib/infobip-sms-callback.server";
 import { requireBrazilianPhone } from "@/lib/phone-normalization";
-import {
-  DEFAULT_SHORT_BRASIL_ACCOUNT_ID,
-  loadProviderAccountForAdmin,
-  platformDefaultAccountId,
-  type ShortBrasilAccount,
-} from "@/lib/provider-accounts.server";
+import type { SmsAccount } from "@/lib/provider-accounts.server";
+import { activeSmsRouteAccount, isMissingColumnError } from "@/lib/sms-route-active.server";
 
 import {
   MAX_PROBE_PHONES,
   classifyProbeSend,
   computeProbeStatus,
+  isProbeKey,
   newProbeCode,
+  probeIdempotencyKey,
   probeMessage,
   type ProbeResult,
+  type ProbeRoute,
   type ProbeRow,
   type ProbeStatus,
 } from "./sms-route-probe";
+import { smsRouteLabel, type SmsRouteProvider } from "./sms-route-label";
 
 const db = () => supabaseAdmin as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -42,6 +46,8 @@ export type ProbeOverview = {
   settings: ProbeSettings;
   status: ProbeStatus;
   accountLabel: string | null;
+  /** Rota testada agora (a conta padrão de SMS da plataforma). */
+  route: { provider: SmsRouteProvider; label: string; accountId: string | null };
   recent: ProbeHistoryRow[];
 };
 
@@ -98,12 +104,9 @@ export async function saveProbeSettings(
   return { enabled: input.enabled, phones, updatedAt };
 }
 
-/** Conta Short Brasil padrão da plataforma; se a padrão for Infobip, a conta Short Brasil do servidor. */
-async function probeAccount(): Promise<ShortBrasilAccount> {
-  const defaultId = await platformDefaultAccountId("sms");
-  const account = await loadProviderAccountForAdmin(defaultId);
-  if (account.provider === "short_brasil") return account;
-  return (await loadProviderAccountForAdmin(DEFAULT_SHORT_BRASIL_ACCOUNT_ID)) as ShortBrasilAccount;
+/** A rota ativa: a conta padrão de SMS da plataforma (Short Brasil ou Infobip). */
+async function probeAccount(): Promise<SmsAccount> {
+  return activeSmsRouteAccount();
 }
 
 function providerMessageIdFrom(body: unknown): string | null {
@@ -118,15 +121,79 @@ function providerMessageIdFrom(body: unknown): string | null {
   return null;
 }
 
+type ProbeSend = {
+  ok: boolean;
+  httpStatus: number | null;
+  body: unknown;
+  errorSummary: string | null;
+  accountReason: string | null;
+  providerMessageId: string | null;
+};
+
+/** Um SMS de controle pela conta; nunca lança (o erro volta em errorSummary). */
+async function sendProbe(
+  account: SmsAccount,
+  phone: string,
+  message: string,
+  idempotencyKey: string,
+): Promise<ProbeSend> {
+  try {
+    if (account.provider === "infobip") {
+      const { postInfobipSms } = await import("@/lib/infobip-sms.server");
+      const r = await postInfobipSms(account, phone, message, idempotencyKey);
+      return {
+        ok: r.ok,
+        httpStatus: r.status || null,
+        body: r.body,
+        errorSummary: r.ok ? null : r.errorSummary,
+        accountReason: r.accountReason,
+        providerMessageId: r.ok ? (r.providerMessageId ?? idempotencyKey) : null,
+      };
+    }
+    const { postShortBrasilSingle, summarizeProviderError } = await import("@/lib/sms.functions");
+    const r = await postShortBrasilSingle(account, phone, message, idempotencyKey);
+    return {
+      ok: r.ok,
+      httpStatus: r.status,
+      body: r.body,
+      errorSummary: r.ok ? null : summarizeProviderError(r.status, r.body),
+      accountReason: null,
+      providerMessageId: r.ok ? providerMessageIdFrom(r.body) : null,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      httpStatus: null,
+      body: null,
+      errorSummary: error instanceof Error ? error.message : String(error),
+      accountReason: null,
+      providerMessageId: null,
+    };
+  }
+}
+
+/** Grava a sonda; sem a coluna provider (migração 20261231104200 pendente), grava sem ela. */
+async function insertProbe(row: Record<string, unknown>): Promise<void> {
+  let { error } = await db().from("sms_route_probes").insert(row);
+  if (error && isMissingColumnError(error)) {
+    const legacy = { ...row };
+    delete legacy.provider;
+    ({ error } = await db().from("sms_route_probes").insert(legacy));
+  }
+  if (error) console.error("[sms-route-probe] insert failed", error.message);
+}
+
 export type ProbeRunResult = {
   skipped: "disabled" | "no_phones" | null;
   sent: number;
   results: ProbeResult[];
+  /** Rota pela qual a rodada saiu (null = não enviou). */
+  provider?: SmsRouteProvider | null;
 };
 
 /**
- * Uma rodada: um SMS por número. `force` (botão "Testar agora") envia mesmo
- * com a sonda desligada, desde que haja número cadastrado.
+ * Uma rodada: um SMS por número, pela rota ativa. `force` (botão "Testar
+ * agora") envia mesmo com a sonda desligada, desde que haja número cadastrado.
  */
 export async function runSmsRouteProbe(
   now: Date,
@@ -137,7 +204,6 @@ export async function runSmsRouteProbe(
   if (!settings.enabled && !options.force) return { skipped: "disabled", sent: 0, results: [] };
 
   const account = await probeAccount();
-  const { postShortBrasilSingle, summarizeProviderError } = await import("@/lib/sms.functions");
   const roundId = crypto.randomUUID();
   // Modelo diferente a cada envio: parte de um ponto que anda com o relógio.
   const baseIndex = Math.floor(now.getTime() / (60_000 * 30));
@@ -146,72 +212,89 @@ export async function runSmsRouteProbe(
   for (const [i, phone] of settings.phones.entries()) {
     const code = newProbeCode();
     const message = probeMessage(code, baseIndex + i, now);
-    const idempotencyKey = crypto.randomUUID();
-    let ok = false;
-    let httpStatus: number | null = null;
-    let body: unknown = null;
-    let errorSummary: string | null = null;
-    try {
-      const r = await postShortBrasilSingle(account, phone, message, idempotencyKey);
-      ok = r.ok;
-      httpStatus = r.status;
-      body = r.body;
-      errorSummary = r.ok ? null : summarizeProviderError(r.status, r.body);
-    } catch (error) {
-      errorSummary = error instanceof Error ? error.message : String(error);
-    }
-    const result = classifyProbeSend(ok, errorSummary);
+    // Infobip: a chave leva o código e volta no callback como messageId.
+    const idempotencyKey =
+      account.provider === "infobip"
+        ? probeIdempotencyKey(code, crypto.randomUUID())
+        : crypto.randomUUID();
+    const sent = await sendProbe(account, phone, message, idempotencyKey);
+    const result = classifyProbeSend(sent.ok, sent.errorSummary, sent.accountReason);
     results.push(result);
-    const { error } = await db()
-      .from("sms_route_probes")
-      .insert({
-        round_id: roundId,
-        probe_code: code,
-        phone,
-        message,
-        provider_account_id: account.id,
-        idempotency_key: idempotencyKey,
-        sent_at: new Date().toISOString(),
-        result,
-        http_status: httpStatus,
-        error: errorSummary,
-        provider_message_id: ok ? providerMessageIdFrom(body) : null,
-        provider_response: body ?? null,
-      });
-    if (error) console.error("[sms-route-probe] insert failed", error.message);
+    await insertProbe({
+      round_id: roundId,
+      probe_code: code,
+      phone,
+      message,
+      provider_account_id: account.id,
+      provider: account.provider,
+      idempotency_key: idempotencyKey,
+      sent_at: new Date().toISOString(),
+      result,
+      http_status: sent.httpStatus,
+      error: sent.errorSummary,
+      provider_message_id: sent.providerMessageId,
+      provider_response: sent.body ?? null,
+    });
   }
 
   const cutoff = new Date(now.getTime() - PROBE_RETENTION_DAYS * 86_400_000).toISOString();
   const { error: purgeError } = await db().from("sms_route_probes").delete().lt("sent_at", cutoff);
   if (purgeError) console.error("[sms-route-probe] purge failed", purgeError.message);
 
-  return { skipped: null, sent: results.length, results };
+  return { skipped: null, sent: results.length, results, provider: account.provider };
 }
 
-const PROBE_COLUMNS =
-  "round_id, probe_code, phone, message, sent_at, result, error, delivery_status, delivered_at, callback_at";
+const LEGACY_PROBE_COLUMNS =
+  "round_id, probe_code, phone, message, sent_at, result, error, delivery_status, delivered_at, callback_at, provider_account_id";
+const PROBE_COLUMNS = `${LEGACY_PROBE_COLUMNS}, provider`;
+
+async function recentProbes(now: Date): Promise<ProbeHistoryRow[]> {
+  const since = new Date(now.getTime() - STATUS_WINDOW_MS).toISOString();
+  const query = (columns: string) =>
+    db()
+      .from("sms_route_probes")
+      .select(columns)
+      .gte("sent_at", since)
+      .order("sent_at", { ascending: false })
+      .limit(200);
+  let { data, error } = await query(PROBE_COLUMNS);
+  // Antes da migração 20261231104200: sem a coluna provider.
+  if (error && isMissingColumnError(error)) ({ data, error } = await query(LEGACY_PROBE_COLUMNS));
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ProbeHistoryRow[];
+}
+
+/** Rota ativa para o status; conta ilegível = Short Brasil sem conta (julga pelo provedor). */
+async function probeRoute(): Promise<{ route: ProbeRoute; accountLabel: string | null }> {
+  try {
+    const account = await probeAccount();
+    return {
+      route: { provider: account.provider, accountId: account.id },
+      accountLabel: account.label,
+    };
+  } catch (error) {
+    console.error("[sms-route-probe] conta padrão de SMS ilegível", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { route: { provider: "short_brasil", accountId: null }, accountLabel: null };
+  }
+}
 
 export async function loadProbeOverview(now: Date): Promise<ProbeOverview> {
-  const settings = await loadProbeSettings();
-  const since = new Date(now.getTime() - STATUS_WINDOW_MS).toISOString();
-  const { data, error } = await db()
-    .from("sms_route_probes")
-    .select(PROBE_COLUMNS)
-    .gte("sent_at", since)
-    .order("sent_at", { ascending: false })
-    .limit(200);
-  if (error) throw new Error(error.message);
-  const rows = (data ?? []) as ProbeHistoryRow[];
-  let accountLabel: string | null = null;
-  try {
-    accountLabel = (await probeAccount()).label;
-  } catch {
-    accountLabel = null;
-  }
+  const [settings, rows, { route, accountLabel }] = await Promise.all([
+    loadProbeSettings(),
+    recentProbes(now),
+    probeRoute(),
+  ]);
   return {
     settings,
-    status: computeProbeStatus(rows, settings.enabled, now),
+    status: computeProbeStatus(rows, settings.enabled, now, route),
     accountLabel,
+    route: {
+      provider: route.provider,
+      label: smsRouteLabel(route.provider),
+      accountId: route.accountId,
+    },
     recent: rows.slice(0, 30),
   };
 }
@@ -219,24 +302,36 @@ export async function loadProbeOverview(now: Date): Promise<ProbeOverview> {
 /** Status que a barra do topo usa (sem histórico). */
 export async function loadProbeStatus(now: Date): Promise<ProbeStatus> {
   const settings = await loadProbeSettings();
-  if (!settings.enabled) return computeProbeStatus([], false, now);
-  const since = new Date(now.getTime() - STATUS_WINDOW_MS).toISOString();
-  const { data, error } = await db()
-    .from("sms_route_probes")
-    .select(PROBE_COLUMNS)
-    .gte("sent_at", since)
-    .order("sent_at", { ascending: false })
-    .limit(200);
+  const { route } = await probeRoute();
+  if (!settings.enabled) return computeProbeStatus([], false, now, route);
+  return computeProbeStatus(await recentProbes(now), true, now, route);
+}
+
+/**
+ * Último SMS de controle enviado por uma conta de SMS (para o cartão "Rota de
+ * SMS"): resultado no envio e entrega. null = nenhum guardado (30 dias).
+ */
+export async function latestProbeFor(accountId: string): Promise<ProbeHistoryRow | null> {
+  const query = (columns: string) =>
+    db()
+      .from("sms_route_probes")
+      .select(columns)
+      .eq("provider_account_id", accountId)
+      .order("sent_at", { ascending: false })
+      .limit(1);
+  let { data, error } = await query(PROBE_COLUMNS);
+  if (error && isMissingColumnError(error)) ({ data, error } = await query(LEGACY_PROBE_COLUMNS));
   if (error) throw new Error(error.message);
-  return computeProbeStatus((data ?? []) as ProbeRow[], true, now);
+  return ((data ?? []) as ProbeHistoryRow[])[0] ?? null;
 }
 
 const FINAL = new Set(["delivered", "failed"]);
 
 /**
- * Callback da Short Brasil de um SMS de controle. Chamado pelo sms-webhook só
- * quando o callback não casou com nenhum envio em sms_send_logs. Um status
- * não final nunca sobrescreve um final. Devolve true quando era uma sonda.
+ * Callback de um SMS de controle (Short Brasil pelo sms-webhook, Infobip por
+ * applyInfobipProbeReports). Chamado só quando o callback não casou com
+ * nenhum envio em sms_send_logs. Um status não final nunca sobrescreve um
+ * final. Devolve true quando era uma sonda.
  */
 export async function applyRouteProbeCallback(args: {
   providerMessageId: string | null;
@@ -284,3 +379,94 @@ export async function applyRouteProbeCallback(args: {
   return true;
 }
 
+type JsonRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): JsonRecord | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonRecord) : null;
+}
+
+const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+
+/** "2026-10-29T15:00:00.000+0000" (Infobip) -> ISO. */
+function infobipDate(raw: unknown): string | null {
+  const value = text(raw);
+  if (!value) return null;
+  const date = new Date(value.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+/** Relatórios de um corpo de callback da Infobip que são de SMS de controle. */
+export function infobipProbeReports(body: unknown): JsonRecord[] {
+  const results = asRecord(body)?.results;
+  return (Array.isArray(results) ? results : Array.isArray(body) ? body : [body])
+    .map(asRecord)
+    .filter((r): r is JsonRecord => r !== null)
+    .filter((r) => isProbeKey(r.messageId) || isProbeKey(r.callbackData));
+}
+
+/**
+ * Relatórios de entrega da Infobip que são de SMS de controle (chave com
+ * PROBE_KEY_PREFIX em messageId/callbackData). O prefixo separa as sondas sem
+ * consultar o banco: os relatórios dos envios das casas nunca chegam aqui.
+ * Com `onlyMessageIds` (os relatórios que não casaram com envio das casas,
+ * devolvidos por applyInfobipSmsReports), só esses. Devolve quantas sondas
+ * foram atualizadas.
+ */
+export async function applyInfobipProbeReports(
+  body: unknown,
+  onlyMessageIds?: readonly string[],
+): Promise<number> {
+  const only = onlyMessageIds ? new Set(onlyMessageIds) : null;
+  let applied = 0;
+  for (const report of infobipProbeReports(body)) {
+    if (only && !(typeof report.messageId === "string" && only.has(report.messageId))) continue;
+    const messageId = isProbeKey(report.messageId) ? report.messageId : null;
+    const callbackKey = isProbeKey(report.callbackData) ? report.callbackData : null;
+    const deliveryStatus = infobipSmsDeliveryStatus(report);
+    const status = asRecord(report.status);
+    const error = asRecord(report.error);
+    const matched = await applyRouteProbeCallback({
+      providerMessageId: messageId,
+      idempotencyKey: callbackKey ?? messageId,
+      deliveryStatus,
+      deliveredAt:
+        deliveryStatus === "delivered"
+          ? (infobipDate(report.doneAt) ?? new Date().toISOString())
+          : null,
+      error:
+        deliveryStatus === "failed"
+          ? (text(error?.description) ?? text(status?.description) ?? text(status?.name))
+          : null,
+      payload: report,
+    });
+    if (matched) applied++;
+  }
+  return applied;
+}
+
+/**
+ * messageIds dos relatórios que não casaram com nenhum envio das casas (nem
+ * foram ignorados pelo escopo), do retorno de applyInfobipSmsReports
+ * (`unmatchedMessageIds`). null = o retorno não traz a lista (todos os
+ * relatórios com chave de sonda valem).
+ */
+export function unmatchedMessageIdsOf(result: unknown): string[] | null {
+  const ids = (result as { unmatchedMessageIds?: unknown } | null)?.unmatchedMessageIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : null;
+}
+
+/**
+ * Quantos relatórios do corpo não casaram com envio das casas. Lido de forma
+ * defensiva: sem contagens, 1 (tenta as sondas; o prefixo da chave filtra sem
+ * consultar o banco).
+ */
+export function unmatchedReportCount(result: unknown): number {
+  const ids = unmatchedMessageIdsOf(result);
+  if (ids) return ids.length;
+  const r = (result ?? {}) as { received?: unknown; matched?: unknown; ignored?: unknown };
+  if (typeof r.received !== "number") return 1;
+  const received = r.received;
+  const matched = typeof r.matched === "number" ? r.matched : 0;
+  const ignored = typeof r.ignored === "number" ? r.ignored : 0;
+  return Math.max(0, received - matched - ignored);
+}

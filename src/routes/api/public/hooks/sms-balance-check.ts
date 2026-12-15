@@ -4,9 +4,10 @@ import { requireSharedSecret } from "@/lib/cron-auth.server";
 import { startJobRun } from "@/lib/observability/job-monitor.server";
 import { runSmsBalanceCheck } from "@/lib/sms-balance.server";
 
-// Saldo da Short Brasil: pg_cron chama a cada 15 min (ver
-// 20261231101900_sms_balance_monitor_cron.sql). Entra no painel e grava o
-// saldo; sem login configurado só registra o erro.
+// Saldo da rota de SMS ativa: pg_cron chama a cada 15 min (ver
+// 20261231101900_sms_balance_monitor_cron.sql). Short Brasil: entra no painel;
+// Infobip: consulta a API de saldo. Grava a leitura; sem credencial só
+// registra o erro.
 
 export const Route = createFileRoute("/api/public/hooks/sms-balance-check")({
   server: {
@@ -27,7 +28,14 @@ export const Route = createFileRoute("/api/public/hooks/sms-balance-check")({
             sent: read.result === "ok" ? 1 : 0,
             stop_reason: read.result,
           });
-          return Response.json({ ok: true, result: read.result, shortcodeSms: read.shortcodeSms });
+          return Response.json({
+            ok: true,
+            provider: read.provider,
+            result: read.result,
+            shortcodeSms: read.shortcodeSms,
+            amount: read.amount,
+            currency: read.currency,
+          });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           console.error("[sms-balance-check]", message);

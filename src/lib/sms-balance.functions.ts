@@ -1,6 +1,7 @@
-// Saldo da Short Brasil lido do painel (sms-balance.server.ts): a barra do
-// topo vale para o super admin e para os usuários que ele escolheu; o resto é
-// só do super admin.
+// Saldo da rota de SMS ativa (Short Brasil pelo painel ou Infobip pela API —
+// sms-balance.server.ts): a barra do topo e o chip "Saldo SMS" do header valem
+// para o super admin e para os usuários que ele escolheu; o resto é só do
+// super admin.
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
@@ -23,6 +24,11 @@ export const saveBalanceSettingsInput = z.object({
   lowThreshold: z.number().int().min(0).max(10_000_000),
   viewerUserIds: z.array(z.string().uuid()).max(MAX_BALANCE_VIEWERS),
 });
+
+/** "Ler agora": sem conta = a rota ativa; com conta = aquela conta de SMS. */
+export const runBalanceCheckInput = z
+  .object({ accountId: z.string().uuid().optional() })
+  .optional();
 
 export type BalanceBannerData = { status: BalanceStatus; isSuperAdmin: boolean };
 
@@ -70,10 +76,15 @@ export const saveSmsBalanceSettings = createServerFn({ method: "POST" })
     return saved;
   });
 
-/** Botão "Ler agora": uma leitura fora do horário. */
+/**
+ * Botão "Ler agora": uma leitura fora do horário, da rota ativa ou da conta
+ * de SMS `accountId` (o cartão "Rota de SMS" lê a conta que ainda não é a
+ * rota antes de trocar).
+ */
 export const runSmsBalanceCheckNow = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator((data: unknown) => runBalanceCheckInput.parse(data))
+  .handler(async ({ data, context }) => {
     await assertSuperAdmin((context as AuthContext).userId);
-    return runSmsBalanceCheck(new Date());
+    return runSmsBalanceCheck(new Date(), { accountId: data?.accountId });
   });
