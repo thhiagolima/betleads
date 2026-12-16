@@ -68,7 +68,10 @@ export function ProvidersPausedBanner({ channel }: { channel: DispatchChannel })
 
   const row = data?.[channel];
   if (!row?.paused) return null;
-  const reasonLabel = pauseReasonLabel(row.reason);
+  const locked = row.locked_by_platform && !row.can_resume;
+  const reasonLabel = locked
+    ? "Pausado pela BetLeads por um problema na rota de envio."
+    : pauseReasonLabel(row.reason);
 
   async function resume() {
     const confirmed = await requestConfirmation({
@@ -88,18 +91,25 @@ export function ProvidersPausedBanner({ channel }: { channel: DispatchChannel })
           O canal está temporariamente indisponível. Nada foi perdido: campanhas e pendências
           continuam preservadas e serão processadas quando o serviço for retomado.
         </div>
+        {locked && (
+          <div className="text-meta opacity-80">
+            A retomada é feita pela BetLeads assim que a rota estiver normal.
+          </div>
+        )}
       </div>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <Button
-          size="sm"
-          onClick={() => void resume()}
-          disabled={mut.isPending}
-          className="bg-warning text-primary-foreground hover:bg-warning/90"
-          {...tourAnchor("canal.pausado.retomar")}
-        >
-          <Play className="h-3.5 w-3.5 mr-1.5" /> Retomar disparos
-        </Button>
-      </div>
+      {!locked && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Button
+            size="sm"
+            onClick={() => void resume()}
+            disabled={mut.isPending}
+            className="bg-warning text-primary-foreground hover:bg-warning/90"
+            {...tourAnchor("canal.pausado.retomar")}
+          >
+            <Play className="h-3.5 w-3.5 mr-1.5" /> Retomar disparos
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

@@ -2008,6 +2008,7 @@ export type Database = {
       dispatch_pause_state: {
         Row: {
           channel: string;
+          locked_by_platform: boolean;
           paused: boolean;
           paused_at: string | null;
           reason: string | null;
@@ -2016,6 +2017,7 @@ export type Database = {
         };
         Insert: {
           channel: string;
+          locked_by_platform?: boolean;
           paused?: boolean;
           paused_at?: string | null;
           reason?: string | null;
@@ -2024,6 +2026,7 @@ export type Database = {
         };
         Update: {
           channel?: string;
+          locked_by_platform?: boolean;
           paused?: boolean;
           paused_at?: string | null;
           reason?: string | null;

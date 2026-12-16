@@ -392,6 +392,8 @@ export const setChannelOperationalPause = createServerFn({ method: "POST" })
       paused: data.paused,
       paused_at: data.paused ? new Date().toISOString() : null,
       reason: data.reason,
+      // Pausa do super admin = pausa da plataforma: a casa não retoma.
+      locked_by_platform: data.paused,
     };
     const { error } = await supabaseAdmin
       .from("dispatch_pause_state")
