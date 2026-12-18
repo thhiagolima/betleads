@@ -573,11 +573,24 @@ export async function adminRemoveUserFromTenantFor(
 // ─── Gerar link de "Entrar como" ────────────────────────────────────────────
 const impersonateInput = z.object({ user_id: dbUuid() });
 
+/**
+ * Desligado com o 2FA obrigatório (18/12/2026): o magic link abre uma sessão
+ * sem o código (aal1), que o servidor recusa e que, numa conta ainda sem app,
+ * deixaria quem entrou cadastrar o próprio celular na conta da pessoa. Volta
+ * com uma sessão de suporte própria (docs/ESCOPO_2FA_GOOGLE_AUTHENTICATOR_2026-12-18.md §4.2).
+ */
+export const IMPERSONATION_ENABLED = false;
+
 export const adminGenerateLoginLink = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) => impersonateInput.parse(data))
   .handler(async ({ data, context }) => {
     await assertSuperAdmin(context.userId);
+    if (!IMPERSONATION_ENABLED) {
+      throw new Error(
+        "Entrar como está desligado: com a verificação em duas etapas obrigatória, o link abriria uma sessão sem o código.",
+      );
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     // Pega o email do alvo

@@ -11,19 +11,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { changeInitialPassword } from "@/lib/auth.functions";
-import { mfaRequiredForRoles } from "@/lib/mfa-policy";
 import type { Session } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AuthShell } from "@/components/auth/auth-shell";
-import {
-  decideGate,
-  needsRoleLookup,
-  sessionCacheKey,
-  verifiedTotpFactorId,
-} from "@/components/auth/auth-state";
+import { decideGate, sessionCacheKey, verifiedTotpFactorId } from "@/components/auth/auth-state";
 import { MfaChallengeScreen, MfaEnrollScreen } from "@/components/auth/mfa-screens";
 import { toast } from "sonner";
 import { LogOut } from "lucide-react";
@@ -49,34 +43,14 @@ export function useAuthSession() {
   return useContext(AuthSessionContext);
 }
 
-/**
- * Papéis da própria pessoa (a RLS de user_roles deixa ler as próprias linhas).
- * Se a consulta falhar, não bloqueia a entrada: a exigência de verdade fica
- * no servidor (F2); aqui é só a tela.
- */
-async function fetchMfaRequired(userId: string): Promise<boolean> {
-  const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", userId);
-  if (error) {
-    console.warn("[auth] papéis indisponíveis para a regra do 2FA", error.message);
-    return false;
-  }
-  return mfaRequiredForRoles((data ?? []).map((row) => String(row.role)));
-}
-
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: "loading" });
   const queryClient = useQueryClient();
   const cachedSessionKey = useRef<string | null>(null);
-  const resolveSeq = useRef(0);
-  const requiredCache = useRef<{ userId: string; required: boolean } | null>(null);
 
-  /**
-   * Decide a tela a partir da sessão. Assíncrono (pode consultar os papéis),
-   * então só o último pedido vale: eventos de auth podem chegar fora de ordem.
-   */
+  /** Decide a tela a partir da sessão (2FA obrigatório para todos, menos demo). */
   const applySession = useCallback(
     async (session: Session | null) => {
-      const seq = ++resolveSeq.current;
       // Limpa o cache só quando muda a pessoa ou o nível (aal), não a cada
       // renovação do token.
       const nextKey = sessionCacheKey(session);
@@ -85,23 +59,11 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       }
       cachedSessionKey.current = nextKey;
       if (!session) {
-        requiredCache.current = null;
         setState({ status: "signed-out" });
         return;
       }
 
-      let mfaRequired: boolean | null = null;
-      if (needsRoleLookup(session)) {
-        const cached = requiredCache.current;
-        if (cached?.userId === session.user.id) mfaRequired = cached.required;
-        else {
-          mfaRequired = await fetchMfaRequired(session.user.id);
-          requiredCache.current = { userId: session.user.id, required: mfaRequired };
-        }
-      }
-      if (seq !== resolveSeq.current) return;
-
-      const decision = decideGate({ session, mfaRequired });
+      const decision = decideGate(session);
       const factorId = verifiedTotpFactorId(session);
       if (decision === "mfa-challenge" && factorId) {
         setState({ status: "mfa-challenge", session, factorId });

@@ -1,16 +1,9 @@
 /**
  * Verificação em duas etapas (Google Authenticator / TOTP do Supabase).
- *
- * F1: o 2FA é opcional para todos, exceto os papéis abaixo, que precisam
- * cadastrar o app antes de entrar. A carência por papel (admin/gestor 14 dias,
- * membro 30, expert opcional) e a exigência no servidor entram na F2
- * (docs/ESCOPO_2FA_GOOGLE_AUTHENTICATOR_2026-12-18.md).
+ * Obrigatória para todos os acessos desde 18/12/2026, menos os logins de
+ * demonstração. A tela fica no AuthGate (components/auth/auth-state.ts) e a
+ * exigência no servidor em lib/mfa-guard.ts.
  */
-export const MFA_REQUIRED_ROLES: readonly string[] = ["super_admin"];
-
-export function mfaRequiredForRoles(roles: readonly string[]): boolean {
-  return roles.some((role) => MFA_REQUIRED_ROLES.includes(role));
-}
 
 /** Supabase devolve os erros de MFA em inglês; quem lê é o operador. */
 export function mfaErrorMessage(err: unknown, failures = 1): string {

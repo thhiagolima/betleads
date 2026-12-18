@@ -19,8 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { requestConfirmation } from "@/components/system-dialog-host";
-import { useIsSuperAdmin } from "@/hooks/use-is-super-admin";
-import { mfaErrorMessage, mfaRequiredForRoles } from "@/lib/mfa-policy";
+import { mfaErrorMessage } from "@/lib/mfa-policy";
 
 export const Route = createFileRoute("/conta")({
   component: AccountPage,
@@ -47,8 +46,6 @@ function AccountPage() {
 
 function TwoFactorCard() {
   const qc = useQueryClient();
-  const { isSuperAdmin } = useIsSuperAdmin();
-  const required = mfaRequiredForRoles(isSuperAdmin ? ["super_admin"] : []);
   const [enrollOpen, setEnrollOpen] = useState(false);
 
   const { data: factors = [], isLoading } = useQuery({
@@ -117,18 +114,15 @@ function TwoFactorCard() {
                 icon={<Trash2 className="h-4 w-4" />}
                 disabled={remove.isPending}
                 onClick={async () => {
-                  if (required && factors.length === 1) {
+                  if (factors.length === 1) {
                     toast.error(
-                      "Seu tipo de acesso exige a verificação em duas etapas. Adicione outro aparelho antes de remover este.",
+                      "A verificação em duas etapas é obrigatória. Adicione outro aparelho antes de remover este.",
                     );
                     return;
                   }
                   const confirmed = await requestConfirmation({
                     title: "Remover este aparelho?",
-                    description:
-                      factors.length === 1
-                        ? "Você não vai mais receber códigos nele e a verificação em duas etapas será desligada."
-                        : "Você não vai mais receber códigos nele.",
+                    description: "Você não vai mais receber códigos nele.",
                     confirmLabel: "Remover",
                     destructive: true,
                   });

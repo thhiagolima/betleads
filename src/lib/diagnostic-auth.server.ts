@@ -13,10 +13,16 @@ export async function requireDiagnosticSuperAdmin(request: Request): Promise<Res
   if (!url || !key) return Response.json({ error: "server misconfigured" }, { status: 500 });
 
   const token = authHeader.slice(7);
-  const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  const client = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
   const { data, error } = await client.auth.getClaims(token);
   const userId = data?.claims?.sub;
   if (error || !userId) return Response.json({ error: "unauthorized" }, { status: 401 });
+  // 2FA obrigatório: sessão sem o código do Google Authenticator não entra.
+  if (data?.claims?.aal !== "aal2") {
+    return Response.json({ error: "mfa_required" }, { status: 403 });
+  }
 
   const { data: isSuper, error: roleError } = await supabaseAdmin.rpc("is_super_admin", {
     _user_id: userId,

@@ -65,6 +65,7 @@ import {
   adminDeleteUser,
   adminAssignUserToTenant,
   adminGenerateLoginLink,
+  IMPERSONATION_ENABLED,
   adminGetUserAccesses,
   adminListUsers,
   adminRemoveUserFromTenant,
@@ -467,11 +468,13 @@ function UsersTab() {
                     <TableCell className="text-right font-semibold">{brl(u.total_cost)}</TableCell>
                     <TableCell>
                       <div className="flex justify-end gap-1">
-                        <ImpersonateButton
-                          userId={u.user_id}
-                          email={u.email ?? ""}
-                          mfaEnabled={u.mfa_enabled}
-                        />
+                        {IMPERSONATION_ENABLED && (
+                          <ImpersonateButton
+                            userId={u.user_id}
+                            email={u.email ?? ""}
+                            mfaEnabled={u.mfa_enabled}
+                          />
+                        )}
                         <ManageAccessButton userId={u.user_id} email={u.email ?? ""} />
                         <ToggleActiveButton
                           userId={u.user_id}

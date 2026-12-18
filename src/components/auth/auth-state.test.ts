@@ -3,7 +3,6 @@ import type { Session } from "@supabase/supabase-js";
 import {
   aalFromAccessToken,
   decideGate,
-  needsRoleLookup,
   sessionCacheKey,
   verifiedTotpFactorId,
 } from "./auth-state";
@@ -45,28 +44,24 @@ describe("aalFromAccessToken", () => {
   });
 });
 
-describe("decideGate", () => {
+describe("decideGate (2FA obrigatório para todos)", () => {
   it("asks the code when there is a verified factor and the session is aal1", () => {
     const s = session({ factors: [{ id: "f1", status: "verified" }] });
-    expect(decideGate({ session: s, mfaRequired: null })).toBe("mfa-challenge");
+    expect(decideGate(s)).toBe("mfa-challenge");
     expect(verifiedTotpFactorId(s)).toBe("f1");
   });
 
   it("goes to the app once the session is aal2", () => {
-    const s = session({ aal: "aal2", factors: [{ id: "f1", status: "verified" }] });
-    expect(decideGate({ session: s, mfaRequired: true })).toBe("authed");
+    expect(decideGate(session({ aal: "aal2", factors: [{ id: "f1", status: "verified" }] }))).toBe(
+      "authed",
+    );
   });
 
-  it("ignores abandoned (unverified) factors", () => {
-    const s = session({ factors: [{ id: "f0", status: "unverified" }] });
-    expect(verifiedTotpFactorId(s)).toBeNull();
-    expect(decideGate({ session: s, mfaRequired: false })).toBe("authed");
-    expect(decideGate({ session: s, mfaRequired: true })).toBe("mfa-enroll");
-  });
-
-  it("forces enrollment only for required roles", () => {
-    expect(decideGate({ session: session({}), mfaRequired: true })).toBe("mfa-enroll");
-    expect(decideGate({ session: session({}), mfaRequired: false })).toBe("authed");
+  it("forces enrollment for anyone without a verified factor, any role", () => {
+    expect(decideGate(session({}))).toBe("mfa-enroll");
+    const abandoned = session({ factors: [{ id: "f0", status: "unverified" }] });
+    expect(verifiedTotpFactorId(abandoned)).toBeNull();
+    expect(decideGate(abandoned)).toBe("mfa-enroll");
   });
 
   it("changes the initial password before any 2FA step", () => {
@@ -74,8 +69,7 @@ describe("decideGate", () => {
       meta: { force_password_change: true },
       factors: [{ id: "f1", status: "verified" }],
     });
-    expect(decideGate({ session: s, mfaRequired: true })).toBe("force-password-change");
-    expect(needsRoleLookup(s)).toBe(false);
+    expect(decideGate(s)).toBe("force-password-change");
   });
 
   it("never asks a demo login for password change or 2FA", () => {
@@ -83,21 +77,13 @@ describe("decideGate", () => {
       meta: { is_demo_user: true, force_password_change: true },
       factors: [{ id: "f1", status: "verified" }],
     });
-    expect(decideGate({ session: s, mfaRequired: true })).toBe("authed");
-    expect(needsRoleLookup(s)).toBe(false);
+    expect(decideGate(s)).toBe("authed");
+    expect(decideGate(session({ meta: { is_demo_user: true } }))).toBe("authed");
   });
 
   it("a refreshed token still in aal1 does not reach the app", () => {
     const refreshed = session({ aal: "aal1", factors: [{ id: "f1", status: "verified" }] });
-    expect(decideGate({ session: refreshed, mfaRequired: false })).toBe("mfa-challenge");
-  });
-});
-
-describe("needsRoleLookup", () => {
-  it("only when there is no factor and the session is not aal2", () => {
-    expect(needsRoleLookup(session({}))).toBe(true);
-    expect(needsRoleLookup(session({ aal: "aal2" }))).toBe(false);
-    expect(needsRoleLookup(session({ factors: [{ id: "f1", status: "verified" }] }))).toBe(false);
+    expect(decideGate(refreshed)).toBe("mfa-challenge");
   });
 });
 

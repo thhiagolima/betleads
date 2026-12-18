@@ -251,3 +251,14 @@ select ur.role, count(distinct ur.user_id) usuarios,
 4. **API keys e conexões MCP existentes no rollout:** revogar todas, ou só exigir reconfirmação?
 5. **Admin de casa pode redefinir o 2FA da equipe?** Recomendação: não; só o suporte (super admin).
 6. **Correção já do `changeInitialPassword`** (problema atual, independente do 2FA)?
+
+---
+
+## 9. Decisões tomadas (18/12/2026)
+
+- **2FA obrigatório para todos os acessos, já**, sem carência. Logins de demonstração ficam de fora.
+- **No lançamento caem todas as sessões**, inclusive as de login, além das chaves da API e das conexões MCP. Script: `scripts/ops/2fa-revogar-sessoes.sql`, rodado logo depois do deploy.
+- **Recuperação:** reset pelo super admin + 2º aparelho. Admin da casa não reseta.
+- **"Entrar como" desligado** até existir a sessão de suporte própria (`impersonation_grants`).
+- **Servidor:** middleware global em `src/start.ts` (`src/lib/mfa-guard.ts`). Recusa toda server function com token aal1. Exceções: `changeInitialPassword` e as públicas (`getMcpEnabled`, `lookupUnsubscribe`, `confirmUnsubscribe`).
+- **Ainda aberto (F3):** acesso direto ao banco (PostgREST/RPC) com token aal1 → policies RESTRICTIVE + guards nas RPCs SECURITY DEFINER.

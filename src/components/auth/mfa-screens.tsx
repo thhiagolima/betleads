@@ -140,14 +140,14 @@ export function MfaChallengeScreen({
   );
 }
 
-/** Cadastro obrigatório (papéis que exigem 2FA e ainda não têm o app). */
+/** Cadastro obrigatório (quem ainda não tem o app). */
 export function MfaEnrollScreen({ onEnrolled }: { onEnrolled: () => void | Promise<void> }) {
   return (
     <AuthShell wide>
       <h1 className="text-title">Proteja sua conta</h1>
       <p className="mt-1 text-body text-muted-foreground">
-        Seu tipo de acesso exige a verificação em duas etapas. Configure em 2 minutos para
-        continuar.
+        A partir de agora, o BETLEADS exige a verificação em duas etapas em todos os acessos.
+        Configure em 2 minutos para continuar.
       </p>
       <div className="mt-5">
         <TotpEnrollFlow onEnrolled={onEnrolled} footer={<SignOutButton />} />
