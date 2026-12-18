@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bearerToken,
   claimsSatisfyMfa,
   decodeJwtClaims,
   isMfaRequiredError,
@@ -72,5 +73,14 @@ describe("helpers", () => {
     expect(claimsSatisfyMfa({ aal: "aal2" })).toBe(true);
     expect(isMfaRequiredError(new Error(`${MFA_REQUIRED_ERROR}: x`))).toBe(true);
     expect(isMfaRequiredError(new Error("outra coisa"))).toBe(false);
+  });
+});
+
+describe("bearerToken", () => {
+  it("extracts the token only from a Bearer header", () => {
+    expect(bearerToken("Bearer abc")).toBe("abc");
+    expect(bearerToken("Bearer ")).toBeNull();
+    expect(bearerToken("Basic abc")).toBeNull();
+    expect(bearerToken(null)).toBeNull();
   });
 });

@@ -10,6 +10,15 @@
  */
 
 export const MFA_REQUIRED_ERROR = "MFA_REQUIRED";
+/** A sessão do token foi apagada (revogada/desativada): o navegador sai na hora. */
+export const SESSION_REVOKED_ERROR = "SESSION_REVOKED";
+
+/** Não exigem login: nem o código nem a sessão viva são conferidos nelas. */
+export const PUBLIC_SERVER_FNS: ReadonlySet<string> = new Set([
+  "getMcpEnabled",
+  "lookupUnsubscribe",
+  "confirmUnsubscribe",
+]);
 
 /**
  * Server functions liberadas sem o código:
@@ -20,10 +29,14 @@ export const MFA_REQUIRED_ERROR = "MFA_REQUIRED";
  */
 export const MFA_EXEMPT_SERVER_FNS: ReadonlySet<string> = new Set([
   "changeInitialPassword",
-  "getMcpEnabled",
-  "lookupUnsubscribe",
-  "confirmUnsubscribe",
+  ...PUBLIC_SERVER_FNS,
 ]);
+
+/** Token do header `Authorization: Bearer …`, ou null. */
+export function bearerToken(header: string | null | undefined): string | null {
+  if (!header?.startsWith("Bearer ")) return null;
+  return header.slice(7).trim() || null;
+}
 
 export type JwtClaims = {
   sub?: string;
@@ -64,16 +77,20 @@ export function serverFnMfaDecision(input: {
   fnName: string | null | undefined;
 }): "allow" | "deny" {
   if (input.fnName && MFA_EXEMPT_SERVER_FNS.has(input.fnName)) return "allow";
-  const header = input.authorization;
-  if (!header) return "allow";
-  if (!header.startsWith("Bearer ")) return "allow";
-  const token = header.slice(7).trim();
+  const token = bearerToken(input.authorization);
   if (!token) return "allow";
   return claimsSatisfyMfa(decodeJwtClaims(token)) ? "allow" : "deny";
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err ?? "");
+}
+
 /** O erro chega ao navegador; a mensagem é para o operador. */
 export function isMfaRequiredError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? "");
-  return message.includes(MFA_REQUIRED_ERROR);
+  return errorMessage(err).includes(MFA_REQUIRED_ERROR);
+}
+
+export function isSessionRevokedError(err: unknown): boolean {
+  return errorMessage(err).includes(SESSION_REVOKED_ERROR);
 }
