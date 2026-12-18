@@ -262,3 +262,7 @@ select ur.role, count(distinct ur.user_id) usuarios,
 - **"Entrar como" desligado** até existir a sessão de suporte própria (`impersonation_grants`).
 - **Servidor:** middleware global em `src/start.ts` (`src/lib/mfa-guard.ts`). Recusa toda server function com token aal1. Exceções: `changeInitialPassword` e as públicas (`getMcpEnabled`, `lookupUnsubscribe`, `confirmUnsubscribe`).
 - **Ainda aberto (F3):** acesso direto ao banco (PostgREST/RPC) com token aal1 → policies RESTRICTIVE + guards nas RPCs SECURITY DEFINER.
+- **F3 aplicada (18/12/2026):** migration `20261231104400_mfa_banco_aal2`.
+  - `pgrst.db_pre_request = public.mfa_pre_request` faz o PostgREST recusar token aal1 ou de sessão apagada em tabelas, views e RPCs (inclusive SECURITY DEFINER).
+  - Policy RESTRICTIVE `mfa_aal2_guard` nas 11 tabelas do realtime.
+  - Desfazer: `alter role authenticator reset pgrst.db_pre_request; notify pgrst, 'reload config';`
