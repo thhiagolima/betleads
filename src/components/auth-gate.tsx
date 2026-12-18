@@ -1,13 +1,30 @@
-import { createContext, useContext, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { changeInitialPassword } from "@/lib/auth.functions";
+import { mfaRequiredForRoles } from "@/lib/mfa-policy";
 import type { Session } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { AuthShell } from "@/components/auth/auth-shell";
+import {
+  decideGate,
+  needsRoleLookup,
+  sessionCacheKey,
+  verifiedTotpFactorId,
+} from "@/components/auth/auth-state";
+import { MfaChallengeScreen, MfaEnrollScreen } from "@/components/auth/mfa-screens";
 import { toast } from "sonner";
 import { LogOut } from "lucide-react";
 
@@ -15,6 +32,9 @@ type AuthState =
   | { status: "loading" }
   | { status: "signed-out" }
   | { status: "error"; message: string }
+  | { status: "force-password-change"; session: Session }
+  | { status: "mfa-challenge"; session: Session; factorId: string }
+  | { status: "mfa-enroll"; session: Session }
   | { status: "authed"; session: Session };
 
 const AuthSessionContext = createContext<Session | null>(null);
@@ -29,10 +49,78 @@ export function useAuthSession() {
   return useContext(AuthSessionContext);
 }
 
+/**
+ * Papéis da própria pessoa (a RLS de user_roles deixa ler as próprias linhas).
+ * Se a consulta falhar, não bloqueia a entrada: a exigência de verdade fica
+ * no servidor (F2); aqui é só a tela.
+ */
+async function fetchMfaRequired(userId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", userId);
+  if (error) {
+    console.warn("[auth] papéis indisponíveis para a regra do 2FA", error.message);
+    return false;
+  }
+  return mfaRequiredForRoles((data ?? []).map((row) => String(row.role)));
+}
+
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: "loading" });
   const queryClient = useQueryClient();
   const cachedSessionKey = useRef<string | null>(null);
+  const resolveSeq = useRef(0);
+  const requiredCache = useRef<{ userId: string; required: boolean } | null>(null);
+
+  /**
+   * Decide a tela a partir da sessão. Assíncrono (pode consultar os papéis),
+   * então só o último pedido vale: eventos de auth podem chegar fora de ordem.
+   */
+  const applySession = useCallback(
+    async (session: Session | null) => {
+      const seq = ++resolveSeq.current;
+      // Limpa o cache só quando muda a pessoa ou o nível (aal), não a cada
+      // renovação do token.
+      const nextKey = sessionCacheKey(session);
+      if (cachedSessionKey.current !== null && cachedSessionKey.current !== nextKey) {
+        queryClient.clear();
+      }
+      cachedSessionKey.current = nextKey;
+      if (!session) {
+        requiredCache.current = null;
+        setState({ status: "signed-out" });
+        return;
+      }
+
+      let mfaRequired: boolean | null = null;
+      if (needsRoleLookup(session)) {
+        const cached = requiredCache.current;
+        if (cached?.userId === session.user.id) mfaRequired = cached.required;
+        else {
+          mfaRequired = await fetchMfaRequired(session.user.id);
+          requiredCache.current = { userId: session.user.id, required: mfaRequired };
+        }
+      }
+      if (seq !== resolveSeq.current) return;
+
+      const decision = decideGate({ session, mfaRequired });
+      const factorId = verifiedTotpFactorId(session);
+      if (decision === "mfa-challenge" && factorId) {
+        setState({ status: "mfa-challenge", session, factorId });
+      } else if (decision === "mfa-enroll") {
+        setState({ status: "mfa-enroll", session });
+      } else if (decision === "force-password-change") {
+        setState({ status: "force-password-change", session });
+      } else {
+        setState({ status: "authed", session });
+      }
+    },
+    [queryClient],
+  );
+
+  /** Depois do código: relê a sessão (agora aal2) e decide de novo. */
+  const reloadSession = useCallback(async () => {
+    const { data } = await supabase.auth.getSession();
+    await applySession(data.session);
+  }, [applySession]);
 
   useEffect(() => {
     let mounted = true;
@@ -64,10 +152,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           setState({ status: "signed-out" });
           return;
         }
-        if (data.session) {
-          cachedSessionKey.current = `${data.session.user.id}:${data.session.access_token}`;
-          setState({ status: "authed", session: data.session });
-        } else setState({ status: "signed-out" });
+        await applySession(data.session);
       })
       .catch(() => {
         if (!mounted) return;
@@ -75,17 +160,17 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         setState({ status: "signed-out" });
       });
 
+    // Toda mudança (login, código confirmado, token renovado, saída) passa
+    // pela mesma decisão: um token renovado ainda em aal1 continua na tela do
+    // código. Roda fora do callback (setTimeout) porque chamar o Supabase
+    // dentro dele pode travar no lock da sessão.
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
-      const nextSessionKey = session ? `${session.user.id}:${session.access_token}` : null;
-      if (cachedSessionKey.current !== null && cachedSessionKey.current !== nextSessionKey) {
-        queryClient.clear();
-      }
-      cachedSessionKey.current = nextSessionKey;
-      if (session) setState({ status: "authed", session });
-      else setState({ status: "signed-out" });
+      setTimeout(() => {
+        if (mounted) void applySession(session);
+      }, 0);
     });
 
     return () => {
@@ -93,7 +178,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       clearTimeout(timeoutId);
       subscription.unsubscribe();
     };
-  }, [queryClient]);
+  }, [queryClient, applySession]);
 
   if (state.status === "loading") {
     return (
@@ -131,35 +216,33 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }
 
   if (state.status === "signed-out") {
-    return (
-      <AuthScreen
-        onAuthenticated={(session) => {
-          cachedSessionKey.current = `${session.user.id}:${session.access_token}`;
-          queryClient.clear();
-          setState({ status: "authed", session });
-        }}
-      />
-    );
+    return <AuthScreen onAuthenticated={(session) => void applySession(session)} />;
   }
 
   // Demo users (Task 13, spec §11) never change their own e-mail/password —
   // the login is revoked/reissued by scripts/demo/create-demo-login.mjs
-  // instead. force_password_change is never set for them, but this guard
-  // keeps the screen hidden even if that ever changed.
-  if (
-    state.session.user.app_metadata.force_password_change === true &&
-    state.session.user.app_metadata.is_demo_user !== true
-  ) {
+  // instead; decideGate keeps this screen (and the 2FA) away from them.
+  if (state.status === "force-password-change") {
     return (
       <InitialPasswordScreen
         session={state.session}
-        onPasswordChanged={(session) => {
-          cachedSessionKey.current = `${session.user.id}:${session.access_token}`;
-          queryClient.clear();
-          setState({ status: "authed", session });
-        }}
+        onPasswordChanged={(session) => void applySession(session)}
       />
     );
+  }
+
+  if (state.status === "mfa-challenge") {
+    return (
+      <MfaChallengeScreen
+        session={state.session}
+        factorId={state.factorId}
+        onVerified={reloadSession}
+      />
+    );
+  }
+
+  if (state.status === "mfa-enroll") {
+    return <MfaEnrollScreen onEnrolled={reloadSession} />;
   }
 
   return (
@@ -300,64 +383,47 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (session: Session) =
   };
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-background p-4">
-      <main className="w-full max-w-sm">
-        <div className="mb-8 flex items-center justify-center gap-2.5" aria-label="BETLEADS">
-          <span className="flex size-9 items-center justify-center rounded-lg bg-primary text-base font-bold text-primary-foreground">
-            B
-          </span>
-          <span>
-            <span className="block text-section font-semibold leading-none">BETLEADS</span>
-            <span className="mt-1 block text-[10px] uppercase leading-none tracking-[0.15em] text-muted-foreground">
-              Player Intelligence
-            </span>
-          </span>
+    <AuthShell>
+      <h1 className="text-title">Entrar</h1>
+      <p className="mt-1 text-body text-muted-foreground">Use o e-mail e a senha da sua casa.</p>
+      <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="email">E-mail</Label>
+          <Input
+            id="email"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            autoComplete="email"
+            className="h-11"
+            aria-invalid={error ? true : undefined}
+          />
         </div>
-        <section className="rounded-2xl border border-border bg-card/80 p-6">
-          <h1 className="text-title">Entrar</h1>
-          <p className="mt-1 text-body text-muted-foreground">
-            Use o e-mail e a senha da sua casa.
+        <div className="space-y-1.5">
+          <Label htmlFor="password">Senha</Label>
+          <Input
+            id="password"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={8}
+            autoComplete="current-password"
+            className="h-11"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "login-error" : undefined}
+          />
+        </div>
+        {error && (
+          <p id="login-error" role="alert" className="text-label text-danger">
+            {error}
           </p>
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="email">E-mail</Label>
-              <Input
-                id="email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                autoComplete="email"
-                className="h-11"
-                aria-invalid={error ? true : undefined}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="password">Senha</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={8}
-                autoComplete="current-password"
-                className="h-11"
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? "login-error" : undefined}
-              />
-            </div>
-            {error && (
-              <p id="login-error" role="alert" className="text-label text-danger">
-                {error}
-              </p>
-            )}
-            <Button type="submit" disabled={loading} className="h-11 w-full">
-              {loading ? "Entrando…" : "Entrar"}
-            </Button>
-          </form>
-        </section>
-      </main>
-    </div>
+        )}
+        <Button type="submit" disabled={loading} className="h-11 w-full">
+          {loading ? "Entrando…" : "Entrar"}
+        </Button>
+      </form>
+    </AuthShell>
   );
 }

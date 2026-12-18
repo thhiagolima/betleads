@@ -17,12 +17,8 @@ export const adminGetSmsProviderConfig = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     await assertSuperAdmin(context.userId);
-    const {
-      envInfobipAccount,
-      envShortBrasilAccount,
-      infobipConfigured,
-      shortBrasilConfigured,
-    } = await import("@/lib/provider-accounts.server");
+    const { envInfobipAccount, envShortBrasilAccount, infobipConfigured, shortBrasilConfigured } =
+      await import("@/lib/provider-accounts.server");
     // Contas padrão da plataforma. Contas por casa: tenant_channel_providers.
     const sms = envShortBrasilAccount();
     const infobip = envInfobipAccount();
@@ -140,6 +136,7 @@ export const adminListUsers = createServerFn({ method: "POST" })
           created_at: user.created_at ?? null,
           last_sign_in_at: user.last_sign_in_at ?? null,
           banned_until: user.banned_until ?? null,
+          mfa_enabled: (user.factors ?? []).some((factor) => factor.status === "verified"),
           tenant_id: usage?.tenant_id ?? tenantIds[0] ?? null,
           tenant_nome: usage?.tenant_nome ?? (tenantNames.join(", ") || null),
           role: usage?.role ?? (roles.join(", ") || null),
@@ -340,6 +337,52 @@ export async function adminSetUserActiveFor(
     after: { active: data.active },
   });
   return { ok: true };
+}
+
+// ─── Redefinir a verificação em duas etapas ─────────────────────────────────
+const resetMfaInput = z.object({ user_id: dbUuid() });
+
+export const adminResetUserMfa = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => resetMfaInput.parse(data))
+  .handler(async ({ data, context }) => adminResetUserMfaFor(context, data));
+
+/**
+ * Apaga todos os apps autenticadores da pessoa (quem perdeu o celular). No
+ * próximo acesso ela entra só com a senha e configura de novo. Só o super
+ * admin faz isso (admin da casa não reseta colega) e fica no histórico.
+ */
+export async function adminResetUserMfaFor(
+  ctx: { userId: string },
+  data: z.infer<typeof resetMfaInput>,
+) {
+  await assertSuperAdmin(ctx.userId);
+  if (data.user_id === ctx.userId) {
+    throw new Error("Para trocar o seu próprio app, use Minha conta e segurança");
+  }
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: list, error } = await supabaseAdmin.auth.admin.mfa.listFactors({
+    userId: data.user_id,
+  });
+  if (error) throw new Error(error.message);
+  const factors = list?.factors ?? [];
+  for (const factor of factors) {
+    const { error: deleteError } = await supabaseAdmin.auth.admin.mfa.deleteFactor({
+      id: factor.id,
+      userId: data.user_id,
+    });
+    if (deleteError) throw new Error(deleteError.message);
+  }
+  await auditAdminAction({
+    actorUserId: ctx.userId,
+    action: "user.mfa_reset",
+    targetUserId: data.user_id,
+    before: {
+      factors: factors.map((f) => ({ id: f.id, type: f.factor_type, status: f.status })),
+    },
+    after: { factors: [] },
+  });
+  return { ok: true, removed: factors.length };
 }
 
 // ─── Excluir usuário ────────────────────────────────────────────────────────
@@ -553,6 +596,13 @@ export const adminGenerateLoginLink = createServerFn({ method: "POST" })
       options: { redirectTo },
     });
     if (error) throw new Error(error.message);
+
+    // Quem entrou como quem fica no histórico (antes não ficava).
+    await auditAdminAction({
+      actorUserId: context.userId,
+      action: "user.impersonated",
+      targetUserId: data.user_id,
+    });
 
     return { action_link: link.properties?.action_link ?? null, email: target.user.email };
   });

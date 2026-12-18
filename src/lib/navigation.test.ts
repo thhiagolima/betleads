@@ -199,9 +199,7 @@ describe("visible sections", () => {
   it("without enabledChannels, every channel is shown (default: all)", () => {
     const canais = visibleSections("gestor", false).find((section) => section.label === "Canais");
     const titles = canais?.items.map((item) => item.title) ?? [];
-    expect(titles).toEqual(
-      expect.arrayContaining(["SMS", "Email", "Voz", "Consentimentos"]),
-    );
+    expect(titles).toEqual(expect.arrayContaining(["SMS", "Email", "Voz", "Consentimentos"]));
   });
 
   it("keeps parked pages out of the menu", () => {
@@ -322,9 +320,15 @@ describe("expert role", () => {
     expect(activeMobileTab("/publicos", EXPERT_MOBILE_TABS)).toBe("Envios");
   });
 
-  it("expert has no account/team links", () => {
+  it("expert only gets the personal account/security link, no team links", () => {
     const links = ACCOUNT_LINKS.filter((item) => canSee(item, "expert", false));
-    expect(links).toHaveLength(0);
+    expect(links.map((item) => item.to)).toEqual(["/conta"]);
+    expect(isExpertAllowedPath("/conta")).toBe(true);
+  });
+
+  it("super admin sees the account/security link", () => {
+    const links = ACCOUNT_LINKS.filter((item) => canSee(item, "super_admin", true));
+    expect(links.map((item) => item.to)).toEqual(["/conta"]);
   });
 
   it("Experts admin link is visible to admin and super_admin, hidden to gestor, member and expert", () => {

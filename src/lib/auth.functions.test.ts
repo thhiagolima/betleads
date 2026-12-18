@@ -37,6 +37,16 @@ describe("changeInitialPasswordFor", () => {
     expect(updateUserById).not.toHaveBeenCalled();
   });
 
+  it("refuses when force_password_change is not set (any session could change the password)", async () => {
+    for (const meta of [{}, { force_password_change: false }]) {
+      const { client, updateUserById } = fakeAdmin(meta);
+      await expect(changeInitialPasswordFor(client, "u1", "nova-senha-123")).rejects.toThrow(
+        "A senha inicial já foi definida.",
+      );
+      expect(updateUserById).not.toHaveBeenCalled();
+    }
+  });
+
   it("changes the password and clears force_password_change for a normal user", async () => {
     const { client, updateUserById } = fakeAdmin({ force_password_change: true, role: "x" });
     await expect(changeInitialPasswordFor(client, "u1", "nova-senha-123")).resolves.toEqual({

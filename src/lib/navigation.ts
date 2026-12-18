@@ -178,6 +178,7 @@ export const EXPERT_SECTIONS: NavSection[] = [
 
 /** Lives in the account menu (header avatar). */
 export const ACCOUNT_LINKS: NavLink[] = [
+  link("Minha conta e segurança", "/conta", ShieldCheck),
   link("Conta e equipe", "/tenants", Building2, { requires: "not_super_admin" }),
 ];
 
@@ -312,6 +313,7 @@ export const ROUTE_META: Record<string, RouteMeta> = {
   "/configuracoes/casa": { section: "Configurações", title: "Configuração da casa" },
   "/configuracoes": { section: "Configurações", title: "Configurações" },
   "/tenants": { section: "Conta", title: "Conta e equipe" },
+  "/conta": { section: "Conta", title: "Minha conta e segurança" },
   "/admin": { section: "Administração", title: "Visão da plataforma" },
   "/grupos": { section: "Administração", title: "Grupos" },
   "/mcp": { section: "Claude e API", title: "Conectar ao Claude" },
@@ -432,7 +434,11 @@ export function visibleSections(
  * account-only route can be added here without touching the redirect.
  */
 export function isExpertAllowedPath(pathname: string): boolean {
-  return isPathUnder(pathname, "/expert") || isExpertSharedPath(pathname);
+  return (
+    isPathUnder(pathname, "/expert") ||
+    isPathUnder(pathname, "/conta") ||
+    isExpertSharedPath(pathname)
+  );
 }
 
 /**

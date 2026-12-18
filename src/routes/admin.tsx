@@ -70,6 +70,7 @@ import {
   adminRemoveUserFromTenant,
   adminPlatformMetrics,
   adminSetUserActive,
+  adminResetUserMfa,
   adminGetSmsProviderConfig,
   getPricing,
   setPricing,
@@ -101,6 +102,7 @@ import {
   Receipt,
   Settings2,
   ShieldCheck,
+  ShieldOff,
   Trash2,
   Wallet,
   RadioTower,
@@ -117,6 +119,7 @@ type UserRow = {
   created_at: string | null;
   last_sign_in_at: string | null;
   banned_until: string | null;
+  mfa_enabled: boolean;
   tenant_id: string | null;
   tenant_nome: string | null;
   role: string | null;
@@ -406,6 +409,7 @@ function UsersTab() {
               <TableRow>
                 <TableHead>Usuário</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>2FA</TableHead>
                 <TableHead className="text-right">SMS</TableHead>
                 <TableHead className="text-right">Ligações (min)</TableHead>
                 <TableHead className="text-right">Emails</TableHead>
@@ -434,6 +438,15 @@ function UsersTab() {
                         <Badge variant="secondary">Ativo</Badge>
                       )}
                     </TableCell>
+                    <TableCell>
+                      {u.mfa_enabled ? (
+                        <Badge variant="secondary" className="gap-1">
+                          <ShieldCheck className="h-3 w-3" /> Ligado
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline">Desligado</Badge>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right">
                       <div>{num(Number(u.sms_count))}</div>
                       <div className="text-meta text-muted-foreground">{brl(u.sms_cost)}</div>
@@ -454,12 +467,21 @@ function UsersTab() {
                     <TableCell className="text-right font-semibold">{brl(u.total_cost)}</TableCell>
                     <TableCell>
                       <div className="flex justify-end gap-1">
-                        <ImpersonateButton userId={u.user_id} email={u.email ?? ""} />
+                        <ImpersonateButton
+                          userId={u.user_id}
+                          email={u.email ?? ""}
+                          mfaEnabled={u.mfa_enabled}
+                        />
                         <ManageAccessButton userId={u.user_id} email={u.email ?? ""} />
                         <ToggleActiveButton
                           userId={u.user_id}
                           email={u.email ?? ""}
                           banned={!!banned}
+                        />
+                        <ResetMfaButton
+                          userId={u.user_id}
+                          email={u.email ?? ""}
+                          mfaEnabled={u.mfa_enabled}
                         />
                         <DeleteUserButton userId={u.user_id} email={u.email ?? ""} />
                       </div>
@@ -469,7 +491,7 @@ function UsersTab() {
               })}
               {users.length === 0 && !isLoading && (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center text-sm text-muted-foreground py-8">
+                  <TableCell colSpan={8} className="text-center text-sm text-muted-foreground py-8">
                     Nenhum usuário cadastrado ainda.
                   </TableCell>
                 </TableRow>
@@ -713,7 +735,15 @@ function CreateUserDialog({ onCreated }: { onCreated: () => void }) {
   );
 }
 
-function ImpersonateButton({ userId, email }: { userId: string; email: string }) {
+function ImpersonateButton({
+  userId,
+  email,
+  mfaEnabled,
+}: {
+  userId: string;
+  email: string;
+  mfaEnabled: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [link, setLink] = useState<string | null>(null);
   const fn = useServerFn(adminGenerateLoginLink);
@@ -743,6 +773,12 @@ function ImpersonateButton({ userId, email }: { userId: string; email: string })
               entrar novamente com sua conta.
             </DialogDescription>
           </DialogHeader>
+          {mfaEnabled && (
+            <p className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-body">
+              Esta pessoa ligou a verificação em duas etapas: o link vai pedir o código do celular
+              dela, então não dá para entrar como ela por enquanto.
+            </p>
+          )}
           {link && (
             <div className="space-y-2">
               <textarea
@@ -815,6 +851,46 @@ function ToggleActiveButton({
         mut.mutate();
       }}
       disabled={mut.isPending}
+    />
+  );
+}
+
+function ResetMfaButton({
+  userId,
+  email,
+  mfaEnabled,
+}: {
+  userId: string;
+  email: string;
+  mfaEnabled: boolean;
+}) {
+  const qc = useQueryClient();
+  const fn = useServerFn(adminResetUserMfa);
+  const mut = useMutation({
+    mutationFn: () => fn({ data: { user_id: userId } }),
+    onSuccess: () => {
+      toast.success(
+        `Verificação redefinida. Avise ${email || "a pessoa"} para entrar e configurar de novo.`,
+      );
+      qc.invalidateQueries({ queryKey: ["admin"] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  return (
+    <IconButton
+      label={`Redefinir verificação em duas etapas de ${email || "usuário"}`}
+      icon={<ShieldOff className="h-4 w-4" />}
+      disabled={!mfaEnabled || mut.isPending}
+      onClick={async () => {
+        const confirmed = await requestConfirmation({
+          title: `Redefinir a verificação em duas etapas de ${email || "este usuário"}?`,
+          description:
+            "A pessoa vai entrar só com a senha e terá que configurar o Google Authenticator de novo no próximo acesso. Faça isso apenas se tiver confirmado que é ela mesma quem está pedindo.",
+          confirmLabel: "Redefinir",
+          destructive: true,
+        });
+        if (confirmed) mut.mutate();
+      }}
     />
   );
 }

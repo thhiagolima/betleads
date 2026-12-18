@@ -17,6 +17,7 @@ import { Route as AutomacoesRouteImport } from './routes/automacoes'
 import { Route as CampanhasRouteImport } from './routes/campanhas'
 import { Route as ConfiguracoesRouteImport } from './routes/configuracoes'
 import { Route as ConsentimentosRouteImport } from './routes/consentimentos'
+import { Route as ContaRouteImport } from './routes/conta'
 import { Route as CreditosSmsRouteImport } from './routes/creditos-sms'
 import { Route as EmailRouteImport } from './routes/email'
 import { Route as EventosRouteImport } from './routes/eventos'
@@ -167,6 +168,11 @@ const ConfiguracoesRoute = ConfiguracoesRouteImport.update({
 const ConsentimentosRoute = ConsentimentosRouteImport.update({
   id: '/consentimentos',
   path: '/consentimentos',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ContaRoute = ContaRouteImport.update({
+  id: '/conta',
+  path: '/conta',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CreditosSmsRoute = CreditosSmsRouteImport.update({
@@ -775,6 +781,7 @@ export interface FileRoutesByFullPath {
   '/campanhas': typeof CampanhasRouteWithChildren
   '/configuracoes': typeof ConfiguracoesRoute
   '/consentimentos': typeof ConsentimentosRoute
+  '/conta': typeof ContaRoute
   '/creditos-sms': typeof CreditosSmsRoute
   '/email': typeof EmailRoute
   '/eventos': typeof EventosRoute
@@ -896,6 +903,7 @@ export interface FileRoutesByTo {
   '/campanhas': typeof CampanhasRouteWithChildren
   '/configuracoes': typeof ConfiguracoesRoute
   '/consentimentos': typeof ConsentimentosRoute
+  '/conta': typeof ContaRoute
   '/creditos-sms': typeof CreditosSmsRoute
   '/email': typeof EmailRoute
   '/eventos': typeof EventosRoute
@@ -1018,6 +1026,7 @@ export interface FileRoutesById {
   '/campanhas': typeof CampanhasRouteWithChildren
   '/configuracoes': typeof ConfiguracoesRoute
   '/consentimentos': typeof ConsentimentosRoute
+  '/conta': typeof ContaRoute
   '/creditos-sms': typeof CreditosSmsRoute
   '/email': typeof EmailRoute
   '/eventos': typeof EventosRoute
@@ -1141,6 +1150,7 @@ export interface FileRouteTypes {
     | '/campanhas'
     | '/configuracoes'
     | '/consentimentos'
+    | '/conta'
     | '/creditos-sms'
     | '/email'
     | '/eventos'
@@ -1262,6 +1272,7 @@ export interface FileRouteTypes {
     | '/campanhas'
     | '/configuracoes'
     | '/consentimentos'
+    | '/conta'
     | '/creditos-sms'
     | '/email'
     | '/eventos'
@@ -1383,6 +1394,7 @@ export interface FileRouteTypes {
     | '/campanhas'
     | '/configuracoes'
     | '/consentimentos'
+    | '/conta'
     | '/creditos-sms'
     | '/email'
     | '/eventos'
@@ -1505,6 +1517,7 @@ export interface RootRouteChildren {
   CampanhasRoute: typeof CampanhasRouteWithChildren
   ConfiguracoesRoute: typeof ConfiguracoesRoute
   ConsentimentosRoute: typeof ConsentimentosRoute
+  ContaRoute: typeof ContaRoute
   CreditosSmsRoute: typeof CreditosSmsRoute
   EmailRoute: typeof EmailRoute
   EventosRoute: typeof EventosRoute
@@ -1655,6 +1668,13 @@ declare module '@tanstack/react-router' {
       path: '/consentimentos'
       fullPath: '/consentimentos'
       preLoaderRoute: typeof ConsentimentosRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/conta': {
+      id: '/conta'
+      path: '/conta'
+      fullPath: '/conta'
+      preLoaderRoute: typeof ContaRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/creditos-sms': {
@@ -2607,6 +2627,7 @@ const rootRouteChildren: RootRouteChildren = {
   CampanhasRoute: CampanhasRouteWithChildren,
   ConfiguracoesRoute: ConfiguracoesRoute,
   ConsentimentosRoute: ConsentimentosRoute,
+  ContaRoute: ContaRoute,
   CreditosSmsRoute: CreditosSmsRoute,
   EmailRoute: EmailRoute,
   EventosRoute: EventosRoute,

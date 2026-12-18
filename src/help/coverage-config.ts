@@ -57,6 +57,8 @@ export const EXCLUDED_ROUTES: string[] = [
 export const PENDING_ROUTES: string[] = [
   // --- Conta própria (Integrações -> Canais): aba ainda sem artigo. ---
   "/webhooks#canais",
+  // --- Minha conta e segurança (2FA F1): artigo junto com a F2. ---
+  "/conta",
   // --- Fase 4 ---
   "/expert",
   "/expert/",

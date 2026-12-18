@@ -39,6 +39,11 @@ export async function changeInitialPasswordFor(
   if (current.user.app_metadata?.is_demo_user === true) {
     throw new DemoTenantBlockedError("DEMO_ACTION_BLOCKED");
   }
+  // Sem o marcador, qualquer sessão logada trocaria a senha sem saber a atual
+  // (bastaria um token roubado). A troca livre só vale no primeiro acesso.
+  if (current.user.app_metadata?.force_password_change !== true) {
+    throw new Error("A senha inicial já foi definida.");
+  }
 
   const { error } = await admin.auth.admin.updateUserById(userId, {
     password,
