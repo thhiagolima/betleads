@@ -323,7 +323,7 @@ export function installCreditLedger(db: FakeDb, opts: { balance?: () => number }
       .filter((row) => row.entry_type === "usage_reservation" || row.entry_type === "usage_refund")
       .reduce((sum, row) => sum + Number(row.units) * (row.entry_type === "usage_refund" ? -1 : 1), 0);
 
-  db.onRpc("wallet_reserve", (args) => {
+  const reserve = (args: Row): Result => {
     const existing = ledger().find(
       (row) => row.tenant_id === args._tenant && row.idempotency_key === args._idempotency_key,
     );
@@ -343,6 +343,26 @@ export function installCreditLedger(db: FakeDb, opts: { balance?: () => number }
       entry_type: "usage_reservation",
     });
     return { data: { ok: true, idempotent: false, amount, exempt: false }, error: null };
+  };
+  db.onRpc("wallet_reserve", reserve);
+  // Same wallet_reserve per item, all or nothing (the SQL transaction rolls back).
+  db.onRpc("wallet_reserve_batch", (args) => {
+    const before = ledger().length;
+    const results: unknown[] = [];
+    for (const entry of args._items as Array<{ units: number; reference_id: string; idempotency_key: string }>) {
+      const r = reserve({
+        _tenant: args._tenant,
+        _units: entry.units,
+        _reference_id: entry.reference_id,
+        _idempotency_key: entry.idempotency_key,
+      });
+      if (r.error) {
+        ledger().splice(before);
+        return { data: null, error: r.error };
+      }
+      results.push(r.data);
+    }
+    return { data: results, error: null };
   });
 
   db.onRpc("wallet_refund", (args) => {

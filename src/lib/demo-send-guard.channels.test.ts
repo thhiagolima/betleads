@@ -578,7 +578,7 @@ describe("transport guard: tenant flagged demo after the top-level check", () =>
     // once, then reserve with the same idempotency semantics.
     const ledger = installCreditLedger(fake.db);
     let flipped = false;
-    fake.db.onRpc("wallet_reserve", (args) => {
+    const reserve = (args: Record<string, unknown>) => {
       if (!flipped) {
         flipped = true;
         fake.db.rows("tenants").find((t) => t.id === NORMAL)!.is_demo = true;
@@ -602,7 +602,21 @@ describe("transport guard: tenant flagged demo after the top-level check", () =>
         entry_type: "usage_reservation",
       });
       return { data: { ok: true, idempotent: false, amount, exempt: false }, error: null };
-    });
+    };
+    fake.db.onRpc("wallet_reserve", reserve);
+    // The bulk path reserves the whole batch in one call: same flip, same items.
+    fake.db.onRpc("wallet_reserve_batch", (args) => ({
+      data: (args._items as Array<Record<string, unknown>>).map(
+        (e) =>
+          reserve({
+            _tenant: args._tenant,
+            _units: e.units,
+            _reference_id: e.reference_id,
+            _idempotency_key: e.idempotency_key,
+          }).data,
+      ),
+      error: null,
+    }));
     return ledger;
   }
 

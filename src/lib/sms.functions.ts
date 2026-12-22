@@ -69,6 +69,7 @@ import {
 import {
   deliveryBillingReference,
   reserveForDelivery,
+  reserveForDeliveryBatch,
   refundForDelivery,
   type ExpertWalletRefusal,
 } from "./billing/wallet.server";
@@ -985,6 +986,29 @@ export async function reserveSmsCreditForDelivery(
         error: reservation.reason,
         ...(reservation.refusal ? { refusal: reservation.refusal } : {}),
       };
+}
+
+/**
+ * Batch form of `reserveSmsCreditForDelivery` for one house (campaign bulk
+ * path): one entry per delivery, in order. An entry is the referenceId when the
+ * batch reserved it, null when that delivery must go through
+ * `reserveSmsCreditForDelivery` (retry of an existing reference). The whole
+ * result is null when the batch did not reserve anything (refusal/failure).
+ */
+export async function reserveSmsCreditsForDeliveries(
+  tenantId: string,
+  deliveries: Array<{ deliveryKey: string; segments: number }>,
+  providerAccountId?: string | null,
+): Promise<Array<string | null> | null> {
+  const reserved = await reserveForDeliveryBatch(supabaseAdmin, {
+    tenantId,
+    item: "sms",
+    prefix: "sms",
+    referenceType: "sms_send",
+    providerAccountId: providerAccountId ?? null,
+    deliveries: deliveries.map((d) => ({ deliveryKey: d.deliveryKey, units: Math.max(1, d.segments) })),
+  });
+  return reserved ? reserved.map((r) => r?.referenceId ?? null) : null;
 }
 
 /**

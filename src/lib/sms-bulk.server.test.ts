@@ -806,6 +806,74 @@ describe("sendSmsBatch (ENV-10, Short Brasil bulk)", () => {
     expect(credits.charged()).toBe(1);
   });
 
+  describe("credits reserved in batch (wallet_reserve_batch)", () => {
+    const rpcNames = () => {
+      const spy = vi.spyOn(fake.db.client, "rpc");
+      return () => spy.mock.calls.map(([fn]) => fn);
+    };
+    const plain = (n: number) => item(n, { linkTrackingEnabled: false });
+
+    it("a batch reserves every item in one call, no wallet_reserve per item", async () => {
+      const names = rpcNames();
+      const r = await sendSmsBatch([plain(1), plain(2), plain(3)]);
+      expect(r.outcomes.map((o) => o.status)).toEqual(["accepted", "accepted", "accepted"]);
+      expect(names().filter((n) => n === "wallet_reserve_batch")).toHaveLength(1);
+      expect(names().filter((n) => n === "wallet_reserve")).toHaveLength(0);
+      expect(credits.charged()).toBe(3);
+      // Same deterministic references as the item path (delivery:<key>).
+      expect(credits.ledger().map((l) => l.reference_id)).toEqual(
+        [1, 2, 3].map((n) => `delivery:${key(n)}`),
+      );
+      expect(logFor(key(1))[0].provider_response).toMatchObject({
+        billing_reference_id: `delivery:${key(1)}`,
+        credit_reserved: true,
+      });
+    });
+
+    it("more than 250 items: one batch call per 250", async () => {
+      const names = rpcNames();
+      await sendSmsBatch(Array.from({ length: 260 }, (_, i) => plain(i + 1)));
+      expect(names().filter((n) => n === "wallet_reserve_batch")).toHaveLength(2);
+      expect(names().filter((n) => n === "wallet_reserve")).toHaveLength(0);
+      expect(credits.charged()).toBe(260);
+    });
+
+    it("a refused batch reserves nothing and the items go one by one (only what fits is charged)", async () => {
+      fake.db.reset();
+      credits = installCreditLedger(fake.db, { balance: () => 2 });
+      const names = rpcNames();
+      const r = await sendSmsBatch([plain(1), plain(2), plain(3)]);
+      expect(names().filter((n) => n === "wallet_reserve_batch")).toHaveLength(1);
+      expect(names().filter((n) => n === "wallet_reserve")).toHaveLength(3);
+      expect(r.outcomes.filter((o) => o.status === "accepted")).toHaveLength(2);
+      expect(r.outcomes.filter((o) => o.errorKind === "insufficient_balance")).toHaveLength(1);
+      expect(credits.charged()).toBe(2);
+    });
+
+    it("batch RPC unavailable (not deployed yet): falls back to item by item, same charge", async () => {
+      fake.db.onRpc("wallet_reserve_batch", () => {
+        throw new Error("Could not find the function public.wallet_reserve_batch");
+      });
+      const r = await sendSmsBatch([plain(1), plain(2)]);
+      expect(r.outcomes.map((o) => o.status)).toEqual(["accepted", "accepted"]);
+      expect(credits.charged()).toBe(2);
+    });
+
+    it("a resend after a refund is charged once more through the item path (next generation)", async () => {
+      // First attempt: reserved, then refunded (as a failed send would).
+      fake.db.rows("wallet_ledger").push(
+        { id: "l1", tenant_id: TENANT, idempotency_key: `sms-reserve:delivery:${key(1)}`, reference_id: `delivery:${key(1)}`, units: 1, amount: -0.12, entry_type: "usage_reservation" },
+        { id: "l2", tenant_id: TENANT, idempotency_key: `sms-refund:delivery:${key(1)}`, reference_id: `delivery:${key(1)}`, units: 1, amount: 0.12, entry_type: "usage_refund" },
+      );
+      const r = await sendSmsBatch([plain(1), plain(2)]);
+      expect(r.outcomes.map((o) => o.status)).toEqual(["accepted", "accepted"]);
+      expect(credits.charged()).toBe(2);
+      expect(logFor(key(1))[0].provider_response).toMatchObject({
+        billing_reference_id: `delivery:${key(1)}:1`,
+      });
+    });
+  });
+
   it("revoked consent and invalid phones are skipped and logged without charge", async () => {
     fake.db.rows("channel_consents").push({
       tenant_id: TENANT,

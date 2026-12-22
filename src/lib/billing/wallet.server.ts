@@ -348,6 +348,75 @@ export async function reserveForDelivery(
   return reserveForDelivery(client, { ...args, deliveryKey: null });
 }
 
+export type ReserveForDeliveryBatchArgs = {
+  tenantId: string;
+  item: ReserveUsageArgs["item"];
+  prefix: string;
+  referenceType: string;
+  providerAccountId?: string | null;
+  deliveries: Array<{ deliveryKey: string; units: number }>;
+};
+
+/**
+ * Generation-0 reservations of many deliveries of one house in ONE call
+ * (`wallet_reserve_batch`, the same `wallet_reserve` per item in one
+ * transaction). Campaign throughput: each reservation locks the house's wallet
+ * row, so item-by-item calls queue up behind each other (~20 s per 500).
+ *
+ * Returns one entry per delivery, in order: the reservation when it was new,
+ * or null when the reference already existed (a retry; it may have been
+ * refunded, so the caller resolves it with `reserveForDelivery`). Returns null
+ * overall when the batch was refused or failed: all or nothing, nothing was
+ * reserved, and the caller reserves item by item (which handles each refusal).
+ */
+export async function reserveForDeliveryBatch(
+  client: unknown,
+  args: ReserveForDeliveryBatchArgs,
+): Promise<Array<Extract<ReserveForDeliveryResult, { ok: true }> | null> | null> {
+  if (args.deliveries.length === 0) return [];
+  const refs = args.deliveries.map((d) => deliveryBillingReference(args.prefix, d.deliveryKey, 0));
+  let data: unknown = null;
+  let error: { message?: unknown } | null = null;
+  try {
+    ({ data, error } = await looseDb(client).rpc("wallet_reserve_batch", {
+    _tenant: args.tenantId,
+    _item: args.item,
+    _reference_type: args.referenceType,
+    _items: args.deliveries.map((d, i) => ({
+      units: Math.max(1, d.units),
+      reference_id: refs[i],
+      idempotency_key: `${args.prefix}-reserve:${refs[i]}`,
+    })),
+    ...(args.providerAccountId ? { _provider_account_id: args.providerAccountId } : {}),
+    }));
+  } catch (thrown) {
+    error = { message: thrown instanceof Error ? thrown.message : String(thrown) };
+  }
+  if (error || !Array.isArray(data) || data.length !== args.deliveries.length) {
+    // insufficient_balance is the expected refusal; anything else (function not
+    // deployed yet, timeout) is worth seeing, but the item path still works.
+    const message = String(error?.message ?? "resposta inesperada");
+    if (!message.includes("insufficient_balance")) {
+      console.warn("[wallet] reserva em lote indisponível, seguindo item a item", {
+        tenantId: args.tenantId,
+        items: args.deliveries.length,
+        error: message,
+      });
+    }
+    return null;
+  }
+  return (data as Array<{ idempotent?: boolean; amount?: number; balance?: number }>).map((r, i) =>
+    r?.idempotent === true
+      ? null
+      : {
+          ok: true as const,
+          referenceId: refs[i],
+          amount: Number(r?.amount ?? 0),
+          balance: Number(r?.balance ?? 0),
+        },
+  );
+}
+
 export type RefundForDeliveryArgs = {
   tenantId: string;
   referenceId: string;

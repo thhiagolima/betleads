@@ -68,6 +68,7 @@ import {
   getShortBrasilAppStatus,
   refundSmsCredit,
   reserveSmsCreditForDelivery,
+  reserveSmsCreditsForDeliveries,
   sendSmsInternal,
   summarizeProviderError,
   toShortBrasilCell,
@@ -100,6 +101,39 @@ const NOT_SENT_MAX_ATTEMPTS = 3;
 // One wallet reservation per recipient (HTTP round trip each): 50 in flight
 // keeps a 500-item batch at ~10 round trips instead of ~50.
 const CREDIT_CONCURRENCY = 50;
+/** Reservations per wallet_reserve_batch call: one short transaction holding the wallet lock. */
+const CREDIT_BATCH_SIZE = 250;
+
+/**
+ * Reference reserved by the batch for each delivery (same order), or null when
+ * it must be reserved item by item. A refused/failed batch leaves its whole
+ * slice null: wallet_reserve_batch is all or nothing.
+ */
+async function reserveCreditsInBatches(
+  deliveries: Array<{ tenantId: string; deliveryKey: string; segments: number }>,
+  providerAccountId: string,
+): Promise<Array<string | null>> {
+  const refs: Array<string | null> = deliveries.map(() => null);
+  const byTenant = new Map<string, number[]>();
+  deliveries.forEach((d, i) => byTenant.set(d.tenantId, [...(byTenant.get(d.tenantId) ?? []), i]));
+  for (const [tenantId, indexes] of byTenant) {
+    for (let offset = 0; offset < indexes.length; offset += CREDIT_BATCH_SIZE) {
+      const slice = indexes.slice(offset, offset + CREDIT_BATCH_SIZE);
+      const reserved = await reserveSmsCreditsForDeliveries(
+        tenantId,
+        slice.map((i) => deliveries[i]),
+        providerAccountId,
+      );
+      // Refused (e.g. the wallet ran out mid-slice): the rest of this house
+      // goes item by item, which reserves what fits and reports the refusals.
+      if (!reserved) break;
+      slice.forEach((i, j) => {
+        refs[i] = reserved[j];
+      });
+    }
+  }
+  return refs;
+}
 const DB_CHUNK = 200;
 
 export type SmsBatchItem = {
@@ -1151,26 +1185,45 @@ export async function sendSmsBatch(
 
     phase("links");
     // b. Credits, one deterministic reservation per delivery key.
+    const finals = sendable.map((c, k) => {
+      const link = links[k];
+      // GSM-7 form: one accent would switch the whole SMS to UCS-2 (see toGsm7Text).
+      const content = toGsm7Text(link.ok ? link.content : c.item.content);
+      // Segments counted on the FINAL content (post-link), never the template text.
+      return { content, billedUnits: Math.max(1, countSmsSegments(content).segments) };
+    });
+    // Batch first (one call per house and CREDIT_BATCH_SIZE): each reservation
+    // locks the house's wallet row, so item-by-item calls queue up (~20 s per
+    // 500). Whatever the batch did not reserve (refusal, retry of an existing
+    // reference) goes item by item below, as before.
+    const batchRefs = await reserveCreditsInBatches(
+      sendable.map((c, k) => ({
+        tenantId: c.item.tenantId,
+        deliveryKey: c.item.deliveryKey,
+        segments: finals[k].billedUnits,
+      })),
+      account.id,
+    );
     const prepared: Prepared[] = [];
     await runLimited(
       sendable.map((c, k) => ({ c, k })),
       CREDIT_CONCURRENCY,
       async ({ c, k }) => {
         const link = links[k];
-        // GSM-7 form: one accent would switch the whole SMS to UCS-2 (see toGsm7Text).
-        const content = toGsm7Text(link.ok ? link.content : c.item.content);
+        const { content, billedUnits } = finals[k];
         const dispatchIds = link.ok ? link.links.map((l) => l.dispatchId) : [];
-        // Segments counted on the FINAL content (post-link), never the template text.
-        const billedUnits = Math.max(1, countSmsSegments(content).segments);
         // Reserved with the account this batch is sent through (conta própria:
         // SQL reserves 0 when the house owns it).
-        const reservation = await reserveSmsCreditForDelivery(
-          c.item.tenantId,
-          c.item.deliveryKey,
-          billedUnits,
-          null,
-          account.id,
-        );
+        const batchRef = batchRefs[k];
+        const reservation = batchRef
+          ? { ok: true as const, referenceId: batchRef }
+          : await reserveSmsCreditForDelivery(
+              c.item.tenantId,
+              c.item.deliveryKey,
+              billedUnits,
+              null,
+              account.id,
+            );
         if (!reservation.ok) {
           // reserveSmsCreditForDelivery only returns ok:false for the house's
           // own wallet refusal (any other error throws).

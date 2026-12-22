@@ -131,7 +131,19 @@ function infobip(id: string, ownerTenantId: string | null): InfobipAccount {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 const fetchedUrls = () => fetchMock.mock.calls.map(([url]) => String(url));
-const reserves = () => fake.rpcCalls.filter((c) => c.fn === "wallet_reserve").map((c) => c.args);
+// Item reservations, whether reserved one by one or inside wallet_reserve_batch.
+const reserves = () =>
+  fake.rpcCalls.flatMap((c) => {
+    if (c.fn === "wallet_reserve") return [c.args];
+    if (c.fn !== "wallet_reserve_batch") return [];
+    const { _items, ...shared } = c.args;
+    return (_items as Array<Record<string, unknown>>).map((e) => ({
+      ...shared,
+      _units: e.units,
+      _reference_id: e.reference_id,
+      _idempotency_key: e.idempotency_key,
+    }));
+  });
 
 beforeEach(() => {
   fake.db.reset();
