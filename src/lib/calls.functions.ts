@@ -21,7 +21,8 @@ import {
 } from "./calls.server";
 import { callInfobipVoice, normalizeE164BR } from "./infobip-voice.server";
 import { logCallHistoryInsertError } from "./voice-history-log";
-import { bulkDispatchCallsFor } from "./calls-bulk.server";
+import { appendVoiceCampaignTargetsFor, bulkDispatchCallsFor } from "./calls-bulk.server";
+import { VOICE_TARGETS_PER_PART } from "./voice-dispatch-parts";
 import {
   cancelVoiceCampaignFor,
   listVoiceCampaignsFor,
@@ -908,20 +909,20 @@ export const dispatchCallQueueItem = createServerFn({ method: "POST" })
 // ============================================================
 // ENVIO EM MASSA
 // ============================================================
+const voiceTarget = z.object({
+  lead_id: dbUuid().nullable().optional(),
+  phone_number: z.string().max(40).nullable().optional(),
+});
+
 const bulkDispatchCallsInput = z
   .object({
     script_id: dbUuid().optional(),
     asset_id: dbUuid().optional(),
     campaign_name: z.string().max(120).optional(),
     scheduled_at: z.string().datetime().optional(),
-    targets: z
-      .array(
-        z.object({
-          lead_id: dbUuid().nullable().optional(),
-          phone_number: z.string().max(40).nullable().optional(),
-        }),
-      )
-      .min(1),
+    targets: z.array(voiceTarget).min(1),
+    /** Size of the whole list when it is sent in parts (voice-dispatch-parts.ts). */
+    total_targets: z.number().int().min(1).optional(),
   })
   .refine((value) => Boolean(value.script_id) !== Boolean(value.asset_id), {
     message: "Selecione um script TTS ou um áudio fixo da biblioteca.",
@@ -935,6 +936,20 @@ export const bulkDispatchCalls = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) =>
     bulkDispatchCallsFor(context.supabase, data, { userId: context.userId }),
   );
+
+/** Next part of a list sent in parts; `final` releases the whole list to the dialer. */
+export const appendVoiceCampaignTargets = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input) =>
+    z
+      .object({
+        voice_campaign_id: dbUuid(),
+        targets: z.array(voiceTarget).max(VOICE_TARGETS_PER_PART),
+        final: z.boolean(),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data, context }) => appendVoiceCampaignTargetsFor(context.supabase, data));
 
 // ============================================================
 // CAMPANHAS DE VOZ (voice_campaigns)

@@ -47,7 +47,12 @@ vi.mock("@/hooks/use-campaign-data-source", () => ({
 }));
 
 // Server function modules (never loaded for real here).
-vi.mock("@/lib/calls.functions", () => ({ bulkDispatchCalls: vi.fn(), listCallScripts: vi.fn() }));
+vi.mock("@/lib/calls.functions", () => ({
+  appendVoiceCampaignTargets: vi.fn(),
+  bulkDispatchCalls: vi.fn(),
+  cancelVoiceCampaign: vi.fn(),
+  listCallScripts: vi.fn(),
+}));
 vi.mock("@/lib/campaign-drafts.functions", () => ({}));
 vi.mock("@/lib/email.functions", () => ({
   listEmailTemplates: vi.fn(),

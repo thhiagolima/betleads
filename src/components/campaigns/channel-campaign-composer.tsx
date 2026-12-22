@@ -50,7 +50,13 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { bulkDispatchCalls, listCallScripts } from "@/lib/calls.functions";
+import {
+  appendVoiceCampaignTargets,
+  bulkDispatchCalls,
+  cancelVoiceCampaign,
+  listCallScripts,
+} from "@/lib/calls.functions";
+import { dispatchVoiceInParts } from "@/lib/voice-dispatch-parts";
 import { tenantSafeChannelError } from "@/lib/channel-error";
 import { type CampaignDraft, type CampaignDraftPayload } from "@/lib/campaign-drafts.functions";
 import { useCampaignDataSource } from "@/hooks/use-campaign-data-source";
@@ -307,6 +313,8 @@ export function ChannelCampaignComposer({
   const saveEmail = useServerFn(saveEmailCampaign);
   const sendEmail = useServerFn(sendEmailCampaignNow);
   const dispatchVoice = useServerFn(bulkDispatchCalls);
+  const appendVoiceTargets = useServerFn(appendVoiceCampaignTargets);
+  const cancelVoice = useServerFn(cancelVoiceCampaign);
   const createEmailTemplate = useServerFn(saveEmailTemplate);
   const getComposerOpts = useServerFn(getComposerOptions);
   const getWebpushIntegration = useServerFn(getWebpushIntegrationFn);
@@ -1209,8 +1217,9 @@ export function ChannelCampaignComposer({
         return result;
       }
       if (!voiceSourceId) throw new Error("Selecione um roteiro ou áudio da biblioteca.");
-      const completed = await dispatchVoice({
-        data: {
+      // In parts: a whole list in one request is refused (413) past ~12k numbers.
+      const completed = await dispatchVoiceInParts(
+        {
           campaign_name: name,
           scheduled_at: scheduleAt,
           script_id: voiceMode === "script" ? voiceSourceId : undefined,
@@ -1219,7 +1228,12 @@ export function ChannelCampaignComposer({
             (phone) => ({ phone_number: phone }),
           ),
         },
-      });
+        {
+          create: (data) => dispatchVoice({ data }),
+          append: (data) => appendVoiceTargets({ data }),
+          cancel: (id) => cancelVoice({ data: { id } }),
+        },
+      );
       if (draftId) await submitDraft({ data: { id: draftId } });
       submitted.current = true;
       return completed;

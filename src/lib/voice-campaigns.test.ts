@@ -24,7 +24,7 @@ vi.mock("./tenant-access.server", () => ({
 }));
 vi.mock("./tenant-channels.server", () => ({ assertChannelEnabled: vi.fn(async () => undefined) }));
 
-import { bulkDispatchCallsFor } from "./calls-bulk.server";
+import { appendVoiceCampaignTargetsFor, bulkDispatchCallsFor } from "./calls-bulk.server";
 import {
   cancelVoiceCampaignFor,
   listVoiceCampaignsFor,
@@ -178,6 +178,82 @@ describe("voice campaign creation", () => {
     expect(rows).toHaveLength(500);
     expect(rows.every((r) => r.status === "cancelled")).toBe(true);
     expect(fake.db.rows("voice_campaigns")[0].status).toBe("cancelled");
+  });
+});
+
+describe("a list sent in parts (413 past ~12k numbers)", () => {
+  it("holds every part until the last one, then releases the whole list", async () => {
+    const first = await bulkDispatchCallsFor(fake.db.client as never, {
+      script_id: SCRIPT,
+      campaign_name: "Sorte Alta",
+      targets: many(10),
+      total_targets: 25,
+    });
+    const [campaign] = fake.db.rows("voice_campaigns");
+    expect(campaign).toMatchObject({ recipient_count: 25, status: "sending" });
+    expect(first).toMatchObject({ total: 25, pending: 25, voiceCampaignId: campaign.id });
+    // Held: never inline-dialed and invisible to the dispatcher.
+    expect(calls.runVoiceQueueDispatcher).not.toHaveBeenCalled();
+    const held = () => fake.db.rows("call_queue").filter((r) => r.status === "paused");
+    expect(held()).toHaveLength(10);
+    expect(held().every((r) => r.provider_status === "lista_em_envio")).toBe(true);
+
+    await appendVoiceCampaignTargetsFor(fake.db.client as never, {
+      voice_campaign_id: String(campaign.id),
+      targets: many(10),
+      final: false,
+    });
+    expect(held()).toHaveLength(20);
+    expect(fake.db.rows("call_queue").filter((r) => r.status === "audio_ready")).toHaveLength(0);
+
+    const last = await appendVoiceCampaignTargetsFor(fake.db.client as never, {
+      voice_campaign_id: String(campaign.id),
+      targets: many(5),
+      final: true,
+    });
+    expect(last).toMatchObject({ added: 5, released: 25 });
+    const rows = fake.db.rows("call_queue");
+    expect(rows).toHaveLength(25);
+    expect(rows.every((r) => r.status === "audio_ready" && r.provider_status === null)).toBe(true);
+    expect(rows.every((r) => r.voice_campaign_id === campaign.id && r.script_id === SCRIPT)).toBe(
+      true,
+    );
+  });
+
+  it("a cancelled campaign takes no more parts and its held items are cancelled", async () => {
+    await bulkDispatchCallsFor(fake.db.client as never, {
+      script_id: SCRIPT,
+      targets: many(10),
+      total_targets: 30,
+    });
+    const [campaign] = fake.db.rows("voice_campaigns");
+    // The database fills call_queue.tenant_id with the active house.
+    for (const r of fake.db.rows("call_queue")) r.tenant_id = TENANT;
+    await cancelVoiceCampaignFor(fake.db.client as never, String(campaign.id));
+    expect(fake.db.rows("call_queue").every((r) => r.status === "cancelled")).toBe(true);
+
+    await expect(
+      appendVoiceCampaignTargetsFor(fake.db.client as never, {
+        voice_campaign_id: String(campaign.id),
+        targets: many(10),
+        final: true,
+      }),
+    ).rejects.toThrow("cancelada");
+    expect(fake.db.rows("call_queue")).toHaveLength(10);
+  });
+
+  it("never appends to a campaign of another house", async () => {
+    fake.db
+      .rows("voice_campaigns")
+      .push({ id: "vc-x", tenant_id: "00000000-0000-4000-8000-000000000099", status: "sending" });
+    await expect(
+      appendVoiceCampaignTargetsFor(fake.db.client as never, {
+        voice_campaign_id: "vc-x",
+        targets: many(3),
+        final: true,
+      }),
+    ).rejects.toThrow("não encontrada");
+    expect(fake.db.rows("call_queue")).toHaveLength(0);
   });
 });
 

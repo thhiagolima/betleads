@@ -55,69 +55,51 @@ export async function bulkDispatchCallsFor(
     fixedAudioUrl = signed.signedUrl;
   }
 
+  // The list may come in parts (voice-dispatch-parts.ts): this call carries
+  // the first part and `total_targets` the size of the whole list. The
+  // campaign is sized for the whole list and its items are held until the
+  // last part arrives (appendVoiceCampaignTargetsFor), so a list that never
+  // completes is never dialed.
+  const totalTargets = Math.max(data.total_targets ?? 0, data.targets.length);
+  const inParts = totalTargets > data.targets.length;
+
   // V1-03: every send is a `voice_campaigns` row and each of its queue items
   // points at it. Created first: when it fails, no queue item (no dial) exists.
   const campaignId = await createVoiceCampaign(supabase, {
     tenantId,
     name:
-      data.campaign_name?.trim() ||
-      (data.targets.length > 1 ? "Campanha de voz" : "Ligação por voz"),
+      data.campaign_name?.trim() || (totalTargets > 1 ? "Campanha de voz" : "Ligação por voz"),
     scriptId: data.script_id ?? null,
     assetId: data.asset_id ?? null,
     scheduledAt: scheduledAt?.toISOString() ?? new Date().toISOString(),
-    recipientCount: data.targets.length,
+    recipientCount: totalTargets,
     createdBy: options.userId ?? null,
     status: isScheduled ? "scheduled" : "sending",
   });
   const campaignLink = { voice_campaign_id: campaignId, dispatch_mode: "cml" as const };
 
-  // Scheduled, or too many to dial inside this request: every target goes to
-  // the queue in chunked inserts and the per-minute voice dispatcher dials
-  // them (it re-signs a library audio per call, so a long queue never plays an
-  // expired URL). No cap on the list size.
-  if (isScheduled || data.targets.length > VOICE_DISPATCH_NOW_INLINE) {
-    const scheduledFor = scheduledAt?.toISOString() ?? new Date().toISOString();
-    const items = data.targets.map((target) => ({
-      lead_id: target.lead_id ?? null,
-      script_id: data.script_id ?? null,
-      voice_asset_id: data.asset_id ?? null,
-      trigger_name: data.campaign_name ?? null,
-      phone_number: target.phone_number ?? null,
-      scheduled_at: scheduledFor,
-      status: "audio_ready",
-      audio_generation_id: null,
-      audio_url: fixedAudioUrl,
-      ...campaignLink,
-    }));
-    for (let i = 0; i < items.length; i += CALL_QUEUE_INSERT_CHUNK) {
-      const { error } = await supabase
-        .from("call_queue")
-        .insert(items.slice(i, i + CALL_QUEUE_INSERT_CHUNK));
-      if (error) {
-        // A half-queued campaign must not be dialed: stop what is already in
-        // the queue and nobody claimed yet, and close the campaign.
-        if (i > 0) {
-          const { error: stopError } = await supabase
-            .from("call_queue")
-            .update({ status: "cancelled", provider_status: "campaign_insert_failed" })
-            .eq("voice_campaign_id", campaignId)
-            .eq("status", "audio_ready");
-          if (stopError) {
-            console.error("[calls] could not stop a half-queued voice campaign", {
-              campaignId,
-              error: stopError.message,
-            });
-          }
-        }
-        await setVoiceCampaignStatus(supabase, campaignId, "cancelled");
-        throw new Error(error.message);
-      }
-    }
-    console.log(`[calls] bulk dispatch queued: total=${items.length} scheduled=${isScheduled}`);
+  // Scheduled, sent in parts, or too many to dial inside this request: every
+  // target goes to the queue in chunked inserts and the per-minute voice
+  // dispatcher dials them (it re-signs a library audio per call, so a long
+  // queue never plays an expired URL). No cap on the list size.
+  if (isScheduled || inParts || data.targets.length > VOICE_DISPATCH_NOW_INLINE) {
+    await queueVoiceTargets(supabase, {
+      campaignId,
+      targets: data.targets,
+      scriptId: data.script_id ?? null,
+      assetId: data.asset_id ?? null,
+      triggerName: data.campaign_name ?? null,
+      scheduledAt: scheduledAt?.toISOString() ?? new Date().toISOString(),
+      audioUrl: fixedAudioUrl,
+      held: inParts,
+    });
+    console.log(
+      `[calls] bulk dispatch queued: part=${data.targets.length} total=${totalTargets} scheduled=${isScheduled}`,
+    );
     return {
-      total: items.length,
+      total: totalTargets,
       queued: 0,
-      pending: items.length,
+      pending: totalTargets,
       failed: 0,
       notAttempted: 0,
       campaignCancelled: 0,
@@ -315,4 +297,122 @@ export async function bulkDispatchCallsFor(
     voiceCampaignId: campaignId,
     results,
   };
+}
+
+/** provider_status of the items of a list still arriving in parts (held, never dialed). */
+export const VOICE_LIST_IN_TRANSIT = "lista_em_envio";
+
+/**
+ * Queues one part of a campaign's targets in chunked inserts. `held` items
+ * wait as `paused` + VOICE_LIST_IN_TRANSIT until the last part releases them.
+ * A failed insert stops every item of the campaign nobody claimed yet and
+ * cancels the campaign: a half-queued list is never dialed.
+ */
+async function queueVoiceTargets(
+  supabase: SupabaseClient<Database>,
+  input: {
+    campaignId: string;
+    targets: Array<{ lead_id?: string | null; phone_number?: string | null }>;
+    scriptId: string | null;
+    assetId: string | null;
+    triggerName: string | null;
+    scheduledAt: string;
+    audioUrl: string | null;
+    held: boolean;
+  },
+) {
+  const items = input.targets.map((target) => ({
+    lead_id: target.lead_id ?? null,
+    script_id: input.scriptId,
+    voice_asset_id: input.assetId,
+    trigger_name: input.triggerName,
+    phone_number: target.phone_number ?? null,
+    scheduled_at: input.scheduledAt,
+    status: input.held ? ("paused" as const) : ("audio_ready" as const),
+    provider_status: input.held ? VOICE_LIST_IN_TRANSIT : null,
+    audio_generation_id: null,
+    audio_url: input.audioUrl,
+    voice_campaign_id: input.campaignId,
+    dispatch_mode: "cml" as const,
+  }));
+  for (let i = 0; i < items.length; i += CALL_QUEUE_INSERT_CHUNK) {
+    const { error } = await supabase
+      .from("call_queue")
+      .insert(items.slice(i, i + CALL_QUEUE_INSERT_CHUNK));
+    if (error) {
+      const { error: stopError } = await supabase
+        .from("call_queue")
+        .update({ status: "cancelled", provider_status: "campaign_insert_failed" })
+        .eq("voice_campaign_id", input.campaignId)
+        .in("status", ["audio_ready", "paused"]);
+      if (stopError) {
+        console.error("[calls] could not stop a half-queued voice campaign", {
+          campaignId: input.campaignId,
+          error: stopError.message,
+        });
+      }
+      await setVoiceCampaignStatus(supabase, input.campaignId, "cancelled");
+      throw new Error(error.message);
+    }
+  }
+}
+
+export type AppendVoiceCampaignTargetsInput = {
+  voice_campaign_id: string;
+  targets: Array<{ lead_id?: string | null; phone_number?: string | null }>;
+  /** Last part: every held item of the campaign is released to the dispatcher. */
+  final: boolean;
+};
+
+/**
+ * Next part of a list started by `bulkDispatchCallsFor` with `total_targets`.
+ * Only the active house's own campaign, still sending or scheduled (a
+ * campaign cancelled meanwhile takes no more targets). The last part moves
+ * every held item to audio_ready in one update.
+ */
+export async function appendVoiceCampaignTargetsFor(
+  supabase: SupabaseClient<Database>,
+  data: AppendVoiceCampaignTargetsInput,
+) {
+  const tenantId = await resolveOperationalTenantId(supabase);
+  await assertChannelEnabled(tenantId, "voice");
+  const { data: campaign, error } = await supabase
+    .from("voice_campaigns")
+    .select("id, status, name, script_id, voice_asset_id, scheduled_at")
+    .eq("id", data.voice_campaign_id)
+    .eq("tenant_id", tenantId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!campaign) throw new Error("Campanha de voz não encontrada.");
+  if (campaign.status !== "sending" && campaign.status !== "scheduled") {
+    throw new Error("A campanha de voz foi cancelada ou já terminou; a lista não foi completada.");
+  }
+
+  if (data.targets.length > 0) {
+    await queueVoiceTargets(supabase, {
+      campaignId: campaign.id,
+      targets: data.targets,
+      scriptId: campaign.script_id,
+      assetId: campaign.voice_asset_id,
+      triggerName: campaign.name,
+      scheduledAt: campaign.scheduled_at ?? new Date().toISOString(),
+      // A library audio is signed again at dispatch (runVoiceQueueDispatcher).
+      audioUrl: null,
+      held: true,
+    });
+  }
+
+  let released = 0;
+  if (data.final) {
+    const { data: rows, error: releaseError } = await supabase
+      .from("call_queue")
+      .update({ status: "audio_ready", provider_status: null })
+      .eq("voice_campaign_id", campaign.id)
+      .eq("status", "paused")
+      .eq("provider_status", VOICE_LIST_IN_TRANSIT)
+      .select("id");
+    if (releaseError) throw new Error(releaseError.message);
+    released = (rows ?? []).length;
+  }
+  return { added: data.targets.length, released, voiceCampaignId: campaign.id };
 }

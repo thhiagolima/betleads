@@ -360,6 +360,8 @@ export type VoiceDispatchOutcome =
 
 /** Conta própria (Task 9): a queued call held back by its account's in-flight limit comes back this soon. */
 export const VOICE_OWNED_ACCOUNT_BUSY_RETRY_MS = 30_000;
+/** A call refused with 429 (calls per minute used up) comes back on the next tick. */
+export const VOICE_RATE_LIMITED_RETRY_MS = 60_000;
 
 /**
  * How a queued call's dispatch result is handled. The wallet refusal
@@ -465,6 +467,11 @@ export async function runVoiceQueueDispatcher(limit = 200, callQueueId?: string)
   // tick instead of each being refused in turn.
   const noBalanceTenants = new Set<string>();
   let skippedNoBalance = 0;
+  // Houses whose provider answered 429 this tick (the account's calls per
+  // minute are used up). Their remaining items stay untouched in audio_ready
+  // for the next tick instead of each one being refused by the provider.
+  const rateLimitedTenants = new Set<string>();
+  let skippedRateLimited = 0;
   // Área do Expert: owner of each item (re-scoped per tick; cap pauses only him).
   const expertOwners = await loadExpertQueueOwners((queue ?? []).map((q) => q.id));
   const expertGate = new ExpertVoiceGate();
@@ -494,6 +501,10 @@ export async function runVoiceQueueDispatcher(limit = 200, callQueueId?: string)
     if (abort) return;
     if (noBalanceTenants.has(item.tenant_id)) {
       skippedNoBalance++;
+      return;
+    }
+    if (rateLimitedTenants.has(item.tenant_id)) {
+      skippedRateLimited++;
       return;
     }
     // Voice turned off for the house (tenant_channels): the item is
@@ -528,6 +539,10 @@ export async function runVoiceQueueDispatcher(limit = 200, callQueueId?: string)
     if (abort) return;
     if (noBalanceTenants.has(item.tenant_id)) {
       skippedNoBalance++;
+      return;
+    }
+    if (rateLimitedTenants.has(item.tenant_id)) {
+      skippedRateLimited++;
       return;
     }
     // Atomic claim: only the worker whose conditional update moves the row
@@ -733,6 +748,11 @@ export async function runVoiceQueueDispatcher(limit = 200, callQueueId?: string)
         return;
       }
       if (outcome === "transient") {
+        // 429 = the account's calls per minute are used up, not an outage:
+        // the house stops for this tick and the item comes back on the next
+        // one. Anything else transient waits 5 minutes, as before.
+        const rateLimited = result.status === 429;
+        if (rateLimited) rateLimitedTenants.add(item.tenant_id);
         await supabaseAdmin
           .from("call_queue")
           .update({
@@ -740,7 +760,9 @@ export async function runVoiceQueueDispatcher(limit = 200, callQueueId?: string)
             provider_status: "provider_unavailable",
             provider_response: result.body as never,
             provider_request_id: result.idempotencyKey,
-            scheduled_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+            scheduled_at: new Date(
+              Date.now() + (rateLimited ? VOICE_RATE_LIMITED_RETRY_MS : 5 * 60_000),
+            ).toISOString(),
           } as never)
           .eq("id", item.id);
         deferred++;
@@ -854,6 +876,7 @@ export async function runVoiceQueueDispatcher(limit = 200, callQueueId?: string)
     failed,
     insufficientBalance,
     skippedNoBalance,
+    skippedRateLimited,
     expertCapped,
     notClaimed,
     channelDisabled,

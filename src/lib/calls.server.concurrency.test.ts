@@ -138,6 +138,7 @@ describe("runVoiceQueueDispatcher concurrency", () => {
       failed: 0,
       insufficientBalance: 0,
       skippedNoBalance: 0,
+      skippedRateLimited: 0,
       expertCapped: 0,
       notClaimed: 0,
       channelDisabled: 0,
@@ -205,6 +206,64 @@ describe("runVoiceQueueDispatcher concurrency", () => {
       expect(r).toMatchObject({ status: "audio_ready", provider_status: "saldo_insuficiente" });
       expect(Date.parse(String(r.scheduled_at))).toBeGreaterThan(Date.now() + 14 * 60_000);
     }
+  });
+
+  it("a house refused with 429 stops for the tick; other houses keep dialing", async () => {
+    vi.stubEnv("VOICE_DISPATCH_CONCURRENCY", "10");
+    const A = tenant(1);
+    const B = tenant(2);
+    for (let i = 0; i < 8; i++) seed(A);
+    for (let i = 0; i < 4; i++) seed(B);
+    trackInFlight((o) =>
+      o.tenantId === A
+        ? {
+            ok: false,
+            status: 429,
+            body: { requestError: { serviceException: { messageId: "TOO_MANY_REQUESTS" } } },
+            idempotencyKey: o.billingKey,
+            providerCallId: null,
+          }
+        : okCall(o.billingKey),
+    );
+
+    const result = await runVoiceQueueDispatcher(50);
+
+    // Only the house's probe reached the provider; the rest stay untouched.
+    const aCalls = voice.callInfobipVoice.mock.calls.filter((c) => c[2].tenantId === A);
+    expect(aCalls).toHaveLength(1);
+    expect(result).toMatchObject({
+      due: 12,
+      dispatched: 4,
+      deferred: 1,
+      skippedRateLimited: 7,
+      failed: 0,
+    });
+    const aRows = rows().filter((r) => r.tenant_id === A);
+    expect(aRows.every((r) => r.status === "audio_ready")).toBe(true);
+    const refused = aRows.filter((r) => r.provider_status === "provider_unavailable");
+    expect(refused).toHaveLength(1);
+    // Back on the next tick, not 5 minutes later.
+    const retryAt = Date.parse(String(refused[0].scheduled_at));
+    expect(retryAt).toBeGreaterThan(Date.now() + 30_000);
+    expect(retryAt).toBeLessThan(Date.now() + 2 * 60_000);
+  });
+
+  it("a 5xx still waits 5 minutes and does not stop the house", async () => {
+    vi.stubEnv("VOICE_DISPATCH_CONCURRENCY", "1");
+    const A = tenant(1);
+    for (let i = 0; i < 3; i++) seed(A);
+    let n = 0;
+    trackInFlight((o) =>
+      n++ === 0
+        ? { ok: false, status: 503, body: {}, idempotencyKey: o.billingKey, providerCallId: null }
+        : okCall(o.billingKey),
+    );
+
+    const result = await runVoiceQueueDispatcher(50);
+
+    expect(result).toMatchObject({ dispatched: 2, deferred: 1, skippedRateLimited: 0 });
+    const refused = rows().find((r) => r.provider_status === "provider_unavailable");
+    expect(Date.parse(String(refused?.scheduled_at))).toBeGreaterThan(Date.now() + 4 * 60_000);
   });
 
   it("once the wallet refuses mid-batch, no new item of that house starts", async () => {

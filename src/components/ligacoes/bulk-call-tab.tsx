@@ -27,7 +27,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { listCallScripts, listPlayersForCalls, bulkDispatchCalls } from "@/lib/calls.functions";
+import {
+  appendVoiceCampaignTargets,
+  bulkDispatchCalls,
+  cancelVoiceCampaign,
+  listCallScripts,
+  listPlayersForCalls,
+} from "@/lib/calls.functions";
+import { dispatchVoiceInParts } from "@/lib/voice-dispatch-parts";
 import { listJourneyVoiceAssets } from "@/lib/journey-voice-assets.functions";
 import { requestConfirmation } from "@/components/system-dialog-host";
 import { num } from "@/lib/format";
@@ -65,6 +72,8 @@ export function BulkCallTab() {
   const listPlayers = useServerFn(listPlayersForCalls);
   const listAssets = useServerFn(listJourneyVoiceAssets);
   const bulkFn = useServerFn(bulkDispatchCalls);
+  const appendFn = useServerFn(appendVoiceCampaignTargets);
+  const cancelFn = useServerFn(cancelVoiceCampaign);
 
   const [scriptId, setScriptId] = useState<string>("");
   const [assetId, setAssetId] = useState<string>("");
@@ -148,8 +157,9 @@ export function BulkCallTab() {
 
   const bulkMut = useMutation({
     mutationFn: async () => {
-      return bulkFn({
-        data: {
+      // In parts: a whole list in one request is refused (413) past ~12k numbers.
+      return dispatchVoiceInParts(
+        {
           script_id: audioMode === "tts" ? scriptId : undefined,
           asset_id: audioMode === "fixed" ? assetId : undefined,
           campaign_name: campaignName || undefined,
@@ -158,7 +168,12 @@ export function BulkCallTab() {
             phone_number: t.phone,
           })),
         },
-      });
+        {
+          create: (data) => bulkFn({ data }),
+          append: (data) => appendFn({ data }),
+          cancel: (id) => cancelFn({ data: { id } }),
+        },
+      );
     },
     onSuccess: (res: any) => {
       setLastResult({
