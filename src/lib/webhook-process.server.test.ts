@@ -407,6 +407,26 @@ describe("recadastro após troca de plataforma", () => {
     expect(logUpdates(ops).at(-1)?.payload?.status).toBe("processado");
   });
 
+  it("formato Axio/genérico não manda padrão de plataforma", async () => {
+    const { sb } = setup({});
+    await processWebhookEvent(sb, TENANT, "deposito-aprovado", deposit);
+    expect(rpcCall(sb, "merge_recadastro")?.[1]).toMatchObject({ _new_id_pattern: null });
+  });
+
+  it("envelope user com house + event_label: conta antiga é a de ID não numérico", async () => {
+    const { sb } = setup({});
+    await processWebhookEvent(sb, TENANT, "cadastro", {
+      event: "user.register",
+      event_label: "Cadastro",
+      house: "forrandobet",
+      user: { id: 944, name: "Maria Souza", phone: "11999990001", cpf: "123.456.789-01" },
+    });
+    expect(rpcCall(sb, "merge_recadastro")?.[1]).toMatchObject({
+      _player: "player-new",
+      _new_id_pattern: "^[0-9]+$",
+    });
+  });
+
   it("jogador já existente sem contato novo nem chama a unificação", async () => {
     const { sb } = setup({ exists: true });
     await processWebhookEvent(sb, TENANT, "deposito-aprovado", deposit);

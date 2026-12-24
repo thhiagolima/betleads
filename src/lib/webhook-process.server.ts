@@ -496,6 +496,7 @@ export async function processWebhookEvent(
           _cpf: cpfNow,
           _telefone: telefone,
           _nome: receivedName,
+          _new_id_pattern: recadastroNewIdPattern(payload),
         });
         if (mergeError) {
           // Falha aqui não pode derrubar o evento: segue na conta como está.
@@ -1335,6 +1336,19 @@ function firstString(...values: unknown[]): string | undefined {
 
 function isSignupEvent(evento: string, payload: Record<string, unknown>): boolean {
   return evento === "cadastro" || stringFrom(payload.event) === "auth.signup.success";
+}
+
+/**
+ * Padrão do ID da plataforma de onde o evento veio, para o recadastro sem
+ * configuração por casa. O envelope `user` com `house` + `event_label` (99Bet,
+ * Bravabet, ForrandoBet…) usa ID numérico: numa casa que migrou para ela, a
+ * conta antiga é a de ID em outro formato. Outros formatos: null (vale só
+ * tenants.recadastro_legacy_id_pattern).
+ */
+export function recadastroNewIdPattern(payload: Record<string, unknown>): string | null {
+  if (!isUserEnvelope(payload)) return null;
+  if (!stringFrom(payload.house) || !stringFrom(payload.event_label)) return null;
+  return "^[0-9]+$";
 }
 
 function isUserEnvelope(payload: Record<string, unknown>): boolean {
