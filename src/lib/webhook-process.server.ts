@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { axioEvents, normalizeAxioEvent } from "./axio-webhook";
+import { AXIO_PLAYER_ID_PATTERN, axioEvents, normalizeAxioEvent } from "./axio-webhook";
 import { attributeFromLastFirstPartyClick } from "./conversion-attribution.server";
 import { lookupExpertName, type SupabaseLike } from "./expert-lookup.server";
 import { toTenantCurrency } from "./currency";
@@ -1341,11 +1341,13 @@ function isSignupEvent(evento: string, payload: Record<string, unknown>): boolea
 /**
  * Padrão do ID da plataforma de onde o evento veio, para o recadastro sem
  * configuração por casa. O envelope `user` com `house` + `event_label` (99Bet,
- * Bravabet, ForrandoBet…) usa ID numérico: numa casa que migrou para ela, a
- * conta antiga é a de ID em outro formato. Outros formatos: null (vale só
- * tenants.recadastro_legacy_id_pattern).
+ * Bravabet…) usa ID numérico e a Axio usa UUIDv7: numa casa que migrou para
+ * uma delas, a conta antiga é a de ID em outro formato. Outros formatos: null
+ * (vale só tenants.recadastro_legacy_id_pattern).
  */
 export function recadastroNewIdPattern(payload: Record<string, unknown>): string | null {
+  // Evento Axio já normalizado: a conta antiga é a de ID fora do UUIDv7.
+  if (stringFrom(payload.axio_tenant_id)) return AXIO_PLAYER_ID_PATTERN;
   if (!isUserEnvelope(payload)) return null;
   if (!stringFrom(payload.house) || !stringFrom(payload.event_label)) return null;
   return "^[0-9]+$";

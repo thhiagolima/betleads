@@ -1,6 +1,9 @@
 /**
  * Envelope da plataforma Axio (Sorte Alta desde 2026-12-14):
  * `{ events: [{ id, type, tenant_id, occurred_at, data: { player_id, ... } }] }`.
+ * Também chega um evento por chamada, sem o lote (`schema_version: 2`,
+ * LaEleBet e ForrandoBet desde 2026-12-24), com o contato em
+ * `player.profile`.
  *
  * Cada evento vira o payload plano que `processWebhookEvent` já entende
  * (`event`, `event_id`, `occurred_at`, `data`), e o `evento` interno sai do
@@ -13,6 +16,7 @@ export type AxioEvent = {
   tenant_id?: unknown;
   occurred_at?: unknown;
   data?: unknown;
+  player?: unknown;
 };
 
 export type AxioNormalized =
@@ -24,7 +28,9 @@ const AXIO_TYPE_TO_EVENTO: Record<string, string> = {
   "player.login": "login",
   "player.logged_in": "login",
   "session.started": "login",
+  "player.authenticated": "login",
   "deposit.created": "deposito-pendente",
+  "deposit.pending": "deposito-pendente",
   "deposit.credited": "deposito-aprovado",
   "deposit.paid": "deposito-aprovado",
   "deposit.failed": "deposito-falhou",
@@ -55,6 +61,7 @@ function text(value: unknown): string | undefined {
 
 /** Eventos do envelope Axio, ou null quando o payload não é desse formato. */
 export function axioEvents(payload: Record<string, unknown>): AxioEvent[] | null {
+  if (isAxioSingleEvent(payload)) return [payload as AxioEvent];
   const events = payload.events;
   if (!Array.isArray(events) || events.length === 0) return null;
   if (payload.data !== undefined || payload.user !== undefined) return null;
@@ -62,6 +69,21 @@ export function axioEvents(payload: Record<string, unknown>): AxioEvent[] | null
     ? (events as AxioEvent[])
     : null;
 }
+
+/** Evento avulso: `{ id, type, tenant_id, schema_version, data, player }`. */
+function isAxioSingleEvent(payload: Record<string, unknown>): boolean {
+  return (
+    payload.events === undefined &&
+    payload.user === undefined &&
+    payload.schema_version !== undefined &&
+    Boolean(text(payload.type)) &&
+    Boolean(text(payload.tenant_id))
+  );
+}
+
+/** UUIDv7 do player na Axio (o ID que a casa manda depois da migração). */
+export const AXIO_PLAYER_ID_PATTERN =
+  "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
 export function normalizeAxioEvent(event: AxioEvent): AxioNormalized {
   const type = text(event.type) ?? null;
@@ -75,6 +97,20 @@ export function normalizeAxioEvent(event: AxioEvent): AxioNormalized {
   const paymentId = text(data.payment_id) ?? text(data.public_id);
   if (paymentId) normalizedData.transactionId = paymentId;
   if (typeof data.first_deposit === "boolean") normalizedData.isFtd = data.first_deposit;
+  // Evento avulso: o contato vem em `player.profile`, fora de `data`.
+  const player = asRecord(event.player);
+  const profile = asRecord(player.profile);
+  if (!text(data.player_id) && text(player.player_id)) normalizedData.player_id = player.player_id;
+  const contact: Record<string, unknown> = {
+    name: profile.name,
+    email: profile.email,
+    phone: profile.phone,
+    cpf: profile.cpf,
+    birth_date: profile.date_of_birth,
+  };
+  for (const [key, value] of Object.entries(contact)) {
+    if (text(value) && !text(normalizedData[key])) normalizedData[key] = value;
+  }
 
   return {
     kind: "event",

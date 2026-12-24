@@ -11,7 +11,7 @@ vi.mock("./journey-scanner.server", () => ({
 
 import { attributeFromLastFirstPartyClick } from "./conversion-attribution.server";
 import { axioEvents, normalizeAxioEvent } from "./axio-webhook";
-import { processWebhookEvent } from "./webhook-process.server";
+import { processWebhookEvent, recadastroNewIdPattern } from "./webhook-process.server";
 
 type Op = {
   table: string;
@@ -201,5 +201,88 @@ describe("envelope Axio `{ events: [...] }` (Sorte Alta)", () => {
       { tenant: own },
     );
     expect(await ok.json()).toMatchObject({ ok: true, evento: "deposito-aprovado" });
+  });
+});
+
+describe("evento Axio avulso, sem lote (schema_version 2: LaEleBet, ForrandoBet)", () => {
+  const pending = {
+    id: "01a2a888-aaaa-7d09-93ca-000000000001",
+    type: "deposit.pending",
+    test: false,
+    tenant_id: AXIO_TENANT,
+    occurred_at: "2026-12-24T14:51:06.318398Z",
+    schema_version: 2,
+    context: null,
+    data: {
+      amount: "560.00",
+      method: "pix",
+      status: "pending",
+      currency: "BRL",
+      player_id: PLAYER,
+      public_id: "01a2a888-bbbb-7c57-a847-000000000002",
+      payment_id: PAYMENT,
+      first_deposit: null,
+    },
+    player: {
+      player_id: PLAYER,
+      profile: {
+        cpf: "52998224725",
+        name: "MARIA TESTE",
+        email: "maria.teste@example.com",
+        phone: "+5511999990001",
+        date_of_birth: "1990-01-01",
+      },
+    },
+  };
+
+  it("reconhece o evento avulso e leva o contato de player.profile para data", () => {
+    expect(axioEvents(pending)).toEqual([pending]);
+    const normalized = normalizeAxioEvent(pending);
+    expect(normalized).toMatchObject({
+      kind: "event",
+      evento: "deposito-pendente",
+      payload: {
+        event_id: pending.id,
+        axio_tenant_id: AXIO_TENANT,
+        data: {
+          transactionId: PAYMENT,
+          player_id: PLAYER,
+          name: "MARIA TESTE",
+          phone: "+5511999990001",
+          cpf: "52998224725",
+          birth_date: "1990-01-01",
+        },
+      },
+    });
+    expect(normalizeAxioEvent({ ...pending, type: "player.authenticated" })).toMatchObject({
+      evento: "login",
+    });
+  });
+
+  it("registra o depósito pendente pelo payment_id e tenta unir o recadastro em UUIDv7", async () => {
+    const { sb, rpcCalls } = setup();
+    const res = await processWebhookEvent(sb, TENANT, "deposito-pendente", pending);
+    expect(await res.json()).toMatchObject({ ok: true, evento: "deposito-pendente" });
+    expect(rpcCalls.find((c) => c.name === "record_financial_webhook_event")?.args).toMatchObject({
+      p_kind: "deposit",
+      p_status: "pendente",
+      p_external_id: PAYMENT,
+      p_amount: 560,
+    });
+  });
+
+  it("recadastro na Axio: conta antiga é a de ID fora do UUIDv7", () => {
+    const normalized = normalizeAxioEvent(pending);
+    if (normalized.kind !== "event") throw new Error("esperava evento");
+    const pattern = recadastroNewIdPattern(normalized.payload);
+    expect(pattern).not.toBeNull();
+    expect(new RegExp(pattern!, "i").test(PLAYER)).toBe(true);
+    expect(new RegExp(pattern!, "i").test("944")).toBe(false);
+    expect(new RegExp(pattern!, "i").test("6ac75f3754baf20333b2c6e8")).toBe(false);
+  });
+
+  it("payload do envelope user ou do lote não vira evento avulso", () => {
+    expect(axioEvents({ type: "x", schema_version: 2, tenant_id: "t", user: { id: 1 } })).toBeNull();
+    expect(axioEvents({ type: "deposit", data: { id: 1 } })).toBeNull();
   });
 });
